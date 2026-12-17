@@ -6,6 +6,7 @@ import { CaptureService } from "./services/capture";
 import { InsightService } from "./services/insights";
 import { ResearchService } from "./services/research";
 import { SearxngClient } from "./services/searxng";
+import { SuggestionService } from "./services/suggestions";
 import { createApp } from "./server";
 
 const port = Number(process.env.PORT ?? 3000);
@@ -38,6 +39,7 @@ if (process.env.BACKUP_DIR && Number.isFinite(backupIntervalMs) && backupInterva
 const llm = new OpenAiLlmClient();
 const captureService = CaptureService(store, llm);
 const insightService = InsightService(store, llm);
+const suggestionService = SuggestionService(store, llm);
 const searchClient = new SearxngClient();
 const researchService = ResearchService(store, llm, searchClient);
 const authPassword = process.env.MIND_AUTH_PASSWORD;
@@ -48,6 +50,7 @@ const app = createApp({
   captureService,
   researchService,
   insightService,
+  suggestionService,
   captureToken: process.env.MIND_CAPTURE_TOKEN,
   authPassword,
   sessionSecret: process.env.MIND_SESSION_SECRET,

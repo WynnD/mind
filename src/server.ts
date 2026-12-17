@@ -13,7 +13,15 @@ import {
   verifySessionCookie,
 } from "./auth";
 import type { MindStore } from "./db/store";
-import type { Cluster, EdgeRelation, EdgeStrength, InsightStatus, MindNode, TaskStatus } from "./db/types";
+import type {
+  Cluster,
+  EdgeRelation,
+  EdgeStrength,
+  InsightStatus,
+  MindNode,
+  SuggestionStatus,
+  TaskStatus,
+} from "./db/types";
 import { EdgeRelationSchema } from "./llm/schema";
 import type { CaptureServiceHandle } from "./services/capture";
 import { computePlacement } from "./services/capture";
@@ -30,6 +38,11 @@ import {
   ResearchValidationError,
   type ResearchServiceHandle,
 } from "./services/research";
+import {
+  SuggestionNotFoundError,
+  SuggestionValidationError,
+  type SuggestionServiceHandle,
+} from "./services/suggestions";
 import { InvalidUrlError, SsrfBlockedError } from "./services/url-preview";
 
 export interface CreateAppOptions {
@@ -37,6 +50,7 @@ export interface CreateAppOptions {
   captureService: CaptureServiceHandle;
   researchService?: ResearchServiceHandle;
   insightService?: InsightServiceHandle;
+  suggestionService?: SuggestionServiceHandle;
   captureToken?: string;
   authPassword?: string;
   sessionSecret?: string;
@@ -192,6 +206,7 @@ export function createApp(options: CreateAppOptions): AppHandler {
     captureService,
     researchService,
     insightService,
+    suggestionService,
     captureToken,
     authPassword,
     sessionSecret,
@@ -206,6 +221,7 @@ export function createApp(options: CreateAppOptions): AppHandler {
       : null;
   const loginLimiter = new LoginRateLimiter();
   const NOT_CONFIGURED_MESSAGE = "Research is not configured (SEARXNG_URL is not set)";
+  const SUGGESTIONS_NOT_CONFIGURED_MESSAGE = "Suggestions service is not configured";
 
   function graphWithResearch(includeArchived = false) {
     return {
@@ -862,6 +878,134 @@ export function createApp(options: CreateAppOptions): AppHandler {
           if (insight === null) throw new HttpError(404, "Insight not found");
           store.writeSnapshot("user", `Dismissed insight: ${(insight.title || insight.narrative).slice(0, 60)}`);
           return json({ insight, graph: graphWithResearch() });
+        }
+      }
+
+      if (path === "/api/suggestions" && method === "GET") {
+        const rawStatus = url.searchParams.get("status");
+        if (rawStatus !== null && rawStatus !== "pending" && rawStatus !== "accepted" && rawStatus !== "rejected") {
+          throw new HttpError(400, "status must be pending, accepted, or rejected");
+        }
+        const insightId = url.searchParams.get("insight_id");
+        const nodeId = url.searchParams.get("node_id");
+        return json(
+          store.listSuggestionsFiltered({
+            ...(rawStatus !== null ? { status: rawStatus as SuggestionStatus } : {}),
+            ...(insightId !== null && insightId.trim().length > 0 ? { insightId } : {}),
+            ...(nodeId !== null && nodeId.trim().length > 0 ? { nodeId } : {}),
+          }),
+        );
+      }
+
+      if (path === "/api/suggestions/generate" && method === "POST") {
+        if (!suggestionService) throw new HttpError(400, SUGGESTIONS_NOT_CONFIGURED_MESSAGE);
+        const body = await readJson(req);
+        let insightId: string | undefined;
+        if (body.insight_id !== undefined && body.insight_id !== null) {
+          insightId = asString(body.insight_id, "insight_id");
+        }
+        try {
+          const result = await suggestionService.generateSuggestions(
+            insightId !== undefined ? { insightId } : undefined,
+          );
+          return json({ ...result, graph: graphWithResearch() });
+        } catch (err) {
+          if (err instanceof SuggestionNotFoundError) throw new HttpError(404, err.message);
+          if (err instanceof SuggestionValidationError) throw new HttpError(400, err.message);
+          throw new HttpError(
+            502,
+            `Generate suggestions failed: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
+
+      const suggestionRespondMatch = /^\/api\/suggestions\/([^/]+)\/respond$/.exec(path);
+      if (suggestionRespondMatch && method === "POST") {
+        const id = decodeRouteParam(suggestionRespondMatch[1] ?? "");
+        const body = await readJson(req);
+        const status = body.status;
+        if (status !== "accepted" && status !== "rejected") {
+          throw new HttpError(400, "status must be accepted or rejected");
+        }
+        const rawReason = body.decision_reason;
+        if (typeof rawReason !== "string" || rawReason.trim().length === 0) {
+          throw new HttpError(
+            400,
+            "A short reason is required when accepting or rejecting a suggestion",
+          );
+        }
+        const suggestion = store.respondToSuggestion(id, {
+          status,
+          decision_reason: rawReason.trim(),
+        });
+        if (suggestion === null) throw new HttpError(404, "Suggestion not found");
+        const verb = suggestion.status === "accepted" ? "Accepted" : "Rejected";
+        store.writeSnapshot("user", `${verb} suggestion: ${suggestion.title.slice(0, 60)}`);
+        return json({ suggestion, graph: graphWithResearch() });
+      }
+
+      const suggestionPromoteMatch = /^\/api\/suggestions\/([^/]+)\/promote$/.exec(path);
+      if (suggestionPromoteMatch && method === "POST") {
+        if (!suggestionService) throw new HttpError(400, SUGGESTIONS_NOT_CONFIGURED_MESSAGE);
+        const id = decodeRouteParam(suggestionPromoteMatch[1] ?? "");
+        const body = await readJson(req);
+        let title: string | undefined;
+        if (body.title !== undefined) {
+          if (typeof body.title !== "string") throw new HttpError(400, "title must be a string");
+          title = body.title;
+        }
+        let nodeBody: string | undefined;
+        if (body.body !== undefined) {
+          if (typeof body.body !== "string") throw new HttpError(400, "body must be a string");
+          nodeBody = body.body;
+        }
+        try {
+          const result = suggestionService.promoteSuggestion(id, {
+            ...(title !== undefined ? { title } : {}),
+            ...(nodeBody !== undefined ? { body: nodeBody } : {}),
+          });
+          return json({ ...result, graph: graphWithResearch() }, result.reused ? 200 : 201);
+        } catch (err) {
+          if (err instanceof SuggestionNotFoundError) throw new HttpError(404, err.message);
+          if (err instanceof SuggestionValidationError) throw new HttpError(400, err.message);
+          throw err;
+        }
+      }
+
+      const suggestionMatch = /^\/api\/suggestions\/([^/]+)$/.exec(path);
+      if (suggestionMatch) {
+        const id = decodeRouteParam(suggestionMatch[1] ?? "");
+        if (method === "PATCH") {
+          const body = await readJson(req);
+          if (body.decision_reason === undefined) throw new HttpError(400, "No updatable fields provided");
+          if (typeof body.decision_reason !== "string") {
+            throw new HttpError(400, "decision_reason must be a string");
+          }
+          const decisionReason = body.decision_reason.trim();
+          if (decisionReason.length === 0) {
+            throw new HttpError(
+              400,
+              "A short reason is required when accepting or rejecting a suggestion",
+            );
+          }
+          let suggestion;
+          try {
+            suggestion = store.updateSuggestion(id, { decision_reason: decisionReason });
+          } catch (err) {
+            throw new HttpError(400, err instanceof Error ? err.message : "Could not update suggestion");
+          }
+          if (suggestion === null) throw new HttpError(404, "Suggestion not found");
+          store.writeSnapshot("user", `Updated suggestion: ${suggestion.title.slice(0, 60)}`);
+          return json({ suggestion, graph: graphWithResearch() });
+        }
+
+        if (method === "DELETE") {
+          const existing = store.getSuggestion(id);
+          if (existing === null || !store.deleteSuggestion(id)) {
+            throw new HttpError(404, "Suggestion not found");
+          }
+          store.writeSnapshot("user", `Deleted suggestion: ${existing.title.slice(0, 60)}`);
+          return json({ ok: true, graph: graphWithResearch() });
         }
       }
 

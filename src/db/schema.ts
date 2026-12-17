@@ -84,6 +84,22 @@ export function initSchema(db: Database): void {
       updated_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS suggestions (
+      id TEXT PRIMARY KEY,
+      kind TEXT NOT NULL DEFAULT 'question',
+      title TEXT NOT NULL,
+      body TEXT NOT NULL,
+      rationale TEXT NOT NULL DEFAULT '',
+      node_ids_json TEXT NOT NULL DEFAULT '[]',
+      insight_id TEXT REFERENCES insights(id) ON DELETE SET NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      decision_reason TEXT,
+      decided_at TEXT,
+      promoted_node_id TEXT REFERENCES nodes(id) ON DELETE SET NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS snapshots (
       id TEXT PRIMARY KEY,
       created_at TEXT NOT NULL,
@@ -99,6 +115,7 @@ export function initSchema(db: Database): void {
     CREATE INDEX IF NOT EXISTS idx_proposals_status ON proposals(status);
     CREATE INDEX IF NOT EXISTS idx_snapshots_created ON snapshots(created_at);
     CREATE INDEX IF NOT EXISTS idx_insights_status ON insights(status);
+    CREATE INDEX IF NOT EXISTS idx_suggestions_status ON suggestions(status);
   `);
 
   // Additive migration: pre-theme DBs keep their rows; the new column defaults to an empty tag list.

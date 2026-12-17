@@ -51,6 +51,7 @@ interface TopBarProps {
   onToggleInsights: () => void;
   insightCount: number;
   suggestedInsightCount: number;
+  pendingSuggestionCount: number;
   checklistOpen: boolean;
   onToggleChecklist: () => void;
   todoCount: number;
@@ -105,6 +106,7 @@ export function TopBar({
   onToggleInsights,
   insightCount,
   suggestedInsightCount,
+  pendingSuggestionCount,
   checklistOpen,
   onToggleChecklist,
   todoCount,
@@ -133,6 +135,17 @@ export function TopBar({
       ? sortedThemes
       : sortedThemes.filter((entry) => entry.theme.toLowerCase().includes(normalizedThemeQuery));
   const activeThemeCount = themes.find((entry) => entry.theme === activeTheme)?.count ?? 0;
+  const actionableInsightCount = suggestedInsightCount + pendingSuggestionCount;
+  const insightBadgeCount = actionableInsightCount > 0 ? actionableInsightCount : insightCount;
+  const countParts: string[] = [];
+  if (suggestedInsightCount > 0) {
+    countParts.push(`${suggestedInsightCount} suggested insight${suggestedInsightCount === 1 ? "" : "s"}`);
+  }
+  if (pendingSuggestionCount > 0) {
+    countParts.push(`${pendingSuggestionCount} pending suggestion${pendingSuggestionCount === 1 ? "" : "s"}`);
+  }
+  if (countParts.length === 0 && insightCount > 0) countParts.push(`${insightCount}`);
+  const insightBadgeLabel = countParts.length > 0 ? ` (${countParts.join(", ")})` : "";
 
   useEffect(() => {
     if (!themesOpen) return;
@@ -250,15 +263,15 @@ export function TopBar({
           className={`action-button${insightsOpen ? " is-active" : ""}`}
           onClick={onToggleInsights}
           aria-expanded={insightsOpen}
-          aria-label={`Insights${suggestedInsightCount > 0 ? ` (${suggestedInsightCount} suggested)` : insightCount > 0 ? ` (${insightCount})` : ""}`}
-          title="Insights — sentence-form patterns & hypotheses"
+          aria-label={`Insights & Suggestions${insightBadgeLabel}`}
+          title="Insights & Suggestions — sentence-form patterns, hypotheses & next steps"
         >
           <Lightbulb size={15} aria-hidden />
           <span>Insights</span>
-          {suggestedInsightCount > 0 ? (
-            <span className="insight-badge is-suggested">{suggestedInsightCount}</span>
-          ) : insightCount > 0 ? (
-            <span className="insight-badge">{insightCount}</span>
+          {insightBadgeCount > 0 ? (
+            <span className={`insight-badge${actionableInsightCount > 0 ? " is-suggested" : ""}`}>
+              {insightBadgeCount}
+            </span>
           ) : null}
         </button>
 

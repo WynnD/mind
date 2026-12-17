@@ -4,7 +4,15 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MindStore, normalizeEdgeStrength } from "../src/db/store";
-import type { EdgeRelation, InsightOrigin, InsightStatus, ResearchBrief, SourceMeta } from "../src/db/types";
+import type {
+  EdgeRelation,
+  InsightOrigin,
+  InsightStatus,
+  ResearchBrief,
+  SourceMeta,
+  SuggestionKind,
+  SuggestionStatus,
+} from "../src/db/types";
 
 describe("MindStore schema and CRUD", () => {
   let store: MindStore;
@@ -27,12 +35,14 @@ describe("MindStore schema and CRUD", () => {
     expect(exported.proposals).toEqual([]);
     expect(exported.tasks).toEqual([]);
     expect(exported.insights).toEqual([]);
+    expect(exported.suggestions).toEqual([]);
 
     const node = store.createNode({ title: "first", body: "body", x: 10, y: 20 });
     const graph = store.getGraph();
     expect(graph.nodes).toHaveLength(1);
     expect(graph.nodes[0]?.id).toBe(node.id);
     expect(graph.snapshots).toEqual([]);
+    expect(graph.suggestions).toEqual([]);
   });
 
   test("persists captures and returns only those referenced by returned nodes", () => {
@@ -1097,6 +1107,7 @@ describe("MindStore snapshots", () => {
         expect(detail?.state.nodes[0]?.source).toBeNull();
         expect(detail?.state.tasks).toEqual([]);
         expect(detail?.state.insights).toEqual([]);
+        expect(detail?.state.suggestions).toEqual([]);
         expect(reopened.getSnapshotDetail("snap_missing")).toBeNull();
       } finally {
         reopened.close();
@@ -2032,6 +2043,443 @@ describe("MindStore insights", () => {
         const restored = reopened.getInsight(insightId);
         expect(restored).not.toBeNull();
         expect(restored?.node_ids).toEqual(expectedNodeIds);
+        expect(restored?.promoted_node_id).toBeNull();
+        expect(reopened.getGraph().nodes.map((node) => node.id)).toEqual([keptNodeId]);
+      } finally {
+        reopened.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("MindStore suggestions", () => {
+  test("create/update/respond/delete validates required fields, trims, filters, and orders", () => {
+    const store = new MindStore(":memory:");
+    vi.useFakeTimers();
+    try {
+      setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+      const a = store.createNode({ title: "A", body: "a", x: 0, y: 0 });
+      const b = store.createNode({ title: "B", body: "b", x: 10, y: 0 });
+      const c = store.createNode({ title: "C", body: "c", x: 20, y: 0 });
+      const insight = store.createInsight({
+        title: "Insight",
+        narrative: "n",
+        node_ids: [a.id, b.id],
+      });
+
+      const pending = store.createSuggestion({
+        kind: "connection",
+        title: "  Bridge the notes  ",
+        body: "  Link the two clusters.  ",
+        rationale: "  Grounded in the board.  ",
+        node_ids: [a.id, a.id, "node_missing", b.id],
+        insight_id: insight.id,
+      });
+      expect(pending.id.startsWith("sug_")).toBe(true);
+      expect(pending.kind).toBe("connection");
+      expect(pending.title).toBe("Bridge the notes");
+      expect(pending.body).toBe("Link the two clusters.");
+      expect(pending.rationale).toBe("Grounded in the board.");
+      expect(pending.node_ids).toEqual([a.id, b.id]);
+      expect(pending.insight_id).toBe(insight.id);
+      expect(pending.status).toBe("pending");
+      expect(pending.decision_reason).toBeNull();
+      expect(pending.decided_at).toBeNull();
+      expect(pending.promoted_node_id).toBeNull();
+      expect(pending.created_at).toBe("2026-01-01T00:00:00.000Z");
+      expect(pending.updated_at).toBe("2026-01-01T00:00:00.000Z");
+      expect(store.getSuggestion(pending.id)).toEqual(pending);
+      expect(store.getSuggestion("sug_missing")).toBeNull();
+
+      expect(() => store.createSuggestion({ title: "  ", body: "body" })).toThrow(/title/i);
+      expect(() => store.createSuggestion({ title: "Title", body: "  " })).toThrow(/body/i);
+      expect(() =>
+        store.createSuggestion({ title: "Title", body: "body", kind: "bogus" as SuggestionKind }),
+      ).toThrow(/Unknown suggestion kind/);
+      expect(() =>
+        store.createSuggestion({ title: "Title", body: "body", status: "bogus" as SuggestionStatus }),
+      ).toThrow(/Unknown suggestion status/);
+      expect(() =>
+        store.createSuggestion({ title: "Title", body: "body", status: "accepted" }),
+      ).toThrow("Decision reason is required when accepting or rejecting a suggestion");
+      expect(() =>
+        store.createSuggestion({
+          title: "Title",
+          body: "body",
+          status: "rejected",
+          decision_reason: "   ",
+        }),
+      ).toThrow("Decision reason is required when accepting or rejecting a suggestion");
+      expect(() =>
+        store.createSuggestion({ title: "Title", body: "body", insight_id: "ins_missing" }),
+      ).toThrow(/Insight not found/);
+      expect(() =>
+        store.createSuggestion({ title: "Title", body: "body", promoted_node_id: "node_missing" }),
+      ).toThrow(/Node not found/);
+
+      setSystemTime(new Date("2026-01-01T00:01:00.000Z"));
+      const rejectedOld = store.createSuggestion({
+        title: "Old rejected",
+        body: "body",
+        status: "rejected",
+        decision_reason: "  Not relevant  ",
+        decided_at: "2025-12-31T00:00:00.000Z",
+        node_ids: [c.id],
+      });
+      expect(rejectedOld.decision_reason).toBe("Not relevant");
+      expect(rejectedOld.decided_at).toBe("2025-12-31T00:00:00.000Z");
+
+      setSystemTime(new Date("2026-01-01T00:02:00.000Z"));
+      const acceptedAutoTime = store.createSuggestion({
+        title: "Accepted auto time",
+        body: "body",
+        status: "accepted",
+        decision_reason: "  Fits the weekly review  ",
+        node_ids: [a.id, c.id],
+      });
+      expect(acceptedAutoTime.decided_at).toBe("2026-01-01T00:02:00.000Z");
+
+      setSystemTime(new Date("2026-01-01T00:03:00.000Z"));
+      const acceptedNewer = store.createSuggestion({
+        title: "Accepted newer",
+        body: "body",
+        status: "accepted",
+        decision_reason: "Builds on prior work",
+        decided_at: "2026-01-01T00:04:00.000Z",
+      });
+
+      const expectedOrder = [pending.id, acceptedNewer.id, acceptedAutoTime.id, rejectedOld.id];
+      expect(store.listSuggestionsFiltered().map((item) => item.id)).toEqual(expectedOrder);
+      expect(store.getGraph().suggestions.map((item) => item.id)).toEqual(expectedOrder);
+      expect(store.getExportJson().suggestions.map((item) => item.id)).toEqual(expectedOrder);
+      expect(store.listSuggestionsFiltered({ status: "pending" }).map((item) => item.id)).toEqual([
+        pending.id,
+      ]);
+      expect(store.listSuggestionsFiltered({ insightId: insight.id }).map((item) => item.id)).toEqual([
+        pending.id,
+      ]);
+      expect(store.listSuggestionsFiltered({ nodeId: c.id }).map((item) => item.id)).toEqual([
+        acceptedAutoTime.id,
+        rejectedOld.id,
+      ]);
+
+      setSystemTime(new Date("2026-01-01T05:00:00.000Z"));
+      expect(() =>
+        store.respondToSuggestion(pending.id, { status: "accepted", decision_reason: "   " }),
+      ).toThrow("A short reason is required when accepting or rejecting a suggestion");
+      expect(() =>
+        store.respondToSuggestion(pending.id, {
+          status: "bogus" as "accepted",
+          decision_reason: "reason",
+        }),
+      ).toThrow(/Unknown suggestion status/);
+      const responded = store.respondToSuggestion(pending.id, {
+        status: "accepted",
+        decision_reason: "  Useful weekly trigger  ",
+      });
+      expect(responded?.status).toBe("accepted");
+      expect(responded?.decision_reason).toBe("Useful weekly trigger");
+      expect(responded?.decided_at).toBe("2026-01-01T05:00:00.000Z");
+      expect(responded?.updated_at).toBe("2026-01-01T05:00:00.000Z");
+      expect(
+        store.respondToSuggestion("sug_missing", { status: "accepted", decision_reason: "reason" }),
+      ).toBeNull();
+
+      setSystemTime(new Date("2026-01-01T06:00:00.000Z"));
+      expect(() => store.updateSuggestion(pending.id, { decision_reason: "  " })).toThrow(
+        "Decision reason is required when accepting or rejecting a suggestion",
+      );
+      const edited = store.updateSuggestion(pending.id, {
+        decision_reason: "  Sharper weekly trigger  ",
+        promoted_node_id: a.id,
+      });
+      expect(edited?.decision_reason).toBe("Sharper weekly trigger");
+      expect(edited?.promoted_node_id).toBe(a.id);
+      expect(edited?.updated_at).toBe("2026-01-01T06:00:00.000Z");
+      expect(() => store.updateSuggestion(pending.id, { promoted_node_id: "node_missing" })).toThrow(
+        /Node not found/,
+      );
+      expect(store.updateSuggestion("sug_missing", { decision_reason: "x" })).toBeNull();
+
+      expect(store.deleteSuggestion(pending.id)).toBe(true);
+      expect(store.deleteSuggestion(pending.id)).toBe(false);
+      expect(store.getSuggestion(pending.id)).toBeNull();
+    } finally {
+      setSystemTime();
+      vi.useRealTimers();
+      store.close();
+    }
+  });
+
+  test("listSuggestionFeedback returns decided suggestions with reasons ordered newest first", () => {
+    const store = new MindStore(":memory:");
+    vi.useFakeTimers();
+    try {
+      setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+      const a = store.createNode({ title: "A", body: "a", x: 0, y: 0 });
+      const insight = store.createInsight({
+        title: "Insight",
+        narrative: "n",
+        node_ids: [a.id, store.createNode({ title: "B", body: "b", x: 10, y: 0 }).id],
+      });
+      store.createSuggestion({
+        kind: "question",
+        title: "Pending item",
+        body: "p",
+        node_ids: [a.id],
+        insight_id: insight.id,
+      });
+      store.createSuggestion({
+        kind: "idea",
+        title: "First reject",
+        body: "b1",
+        node_ids: [a.id],
+        status: "rejected",
+        decision_reason: "Already covered",
+      });
+
+      setSystemTime(new Date("2026-01-01T01:00:00.000Z"));
+      store.createSuggestion({
+        kind: "experiment",
+        title: "Second accept",
+        body: "b2",
+        insight_id: insight.id,
+        status: "accepted",
+        decision_reason: "Worth testing",
+      });
+
+      setSystemTime(new Date("2026-01-01T02:00:00.000Z"));
+      store.createSuggestion({
+        kind: "connection",
+        title: "Third accept",
+        body: "b3",
+        node_ids: [a.id],
+        status: "accepted",
+        decision_reason: "Deepens the chain",
+      });
+
+      const feedback = store.listSuggestionFeedback();
+      expect(feedback).toEqual([
+        {
+          kind: "connection",
+          title: "Third accept",
+          body: "b3",
+          status: "accepted",
+          decision_reason: "Deepens the chain",
+          node_ids: [a.id],
+          insight_id: null,
+          decided_at: "2026-01-01T02:00:00.000Z",
+        },
+        {
+          kind: "experiment",
+          title: "Second accept",
+          body: "b2",
+          status: "accepted",
+          decision_reason: "Worth testing",
+          node_ids: [],
+          insight_id: insight.id,
+          decided_at: "2026-01-01T01:00:00.000Z",
+        },
+        {
+          kind: "idea",
+          title: "First reject",
+          body: "b1",
+          status: "rejected",
+          decision_reason: "Already covered",
+          node_ids: [a.id],
+          insight_id: null,
+          decided_at: "2026-01-01T00:00:00.000Z",
+        },
+      ]);
+      expect(feedback.map((item) => item.title)).not.toContain("Pending item");
+      expect(store.listSuggestionFeedback(2)).toEqual(feedback.slice(0, 2));
+    } finally {
+      setSystemTime();
+      vi.useRealTimers();
+      store.close();
+    }
+  });
+
+  test("merge_nodes repoints suggestion node_ids and promoted nodes without duplicates", () => {
+    const store = new MindStore(":memory:");
+    try {
+      const a = store.createNode({ title: "A", body: "a", x: 0, y: 0 });
+      const b = store.createNode({ title: "B", body: "b", x: 10, y: 0 });
+      const c = store.createNode({ title: "C", body: "c", x: 20, y: 0 });
+
+      const mixed = store.createSuggestion({
+        title: "Mixed links",
+        body: "b",
+        node_ids: [a.id, b.id, c.id],
+        promoted_node_id: b.id,
+      });
+      const absorbedOnly = store.createSuggestion({
+        title: "Absorbed links",
+        body: "b",
+        node_ids: [b.id, c.id],
+        status: "accepted",
+        decision_reason: "useful",
+        promoted_node_id: b.id,
+      });
+
+      const proposal = store.createProposal({
+        op: "merge_nodes",
+        reason: "duplicate",
+        payload: { source_node_ids: [a.id, b.id], target_title: "Merged", target_body: "merged" },
+      });
+      store.approveProposal(proposal.id);
+
+      expect(store.getSuggestion(mixed.id)?.node_ids).toEqual([a.id, c.id]);
+      expect(store.getSuggestion(mixed.id)?.promoted_node_id).toBe(a.id);
+      expect(store.getSuggestion(absorbedOnly.id)?.node_ids).toEqual([a.id, c.id]);
+      expect(store.getSuggestion(absorbedOnly.id)?.promoted_node_id).toBe(a.id);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("snapshots preserve suggestions, backup restore recovers them, and legacy snapshots normalize to []", () => {
+    const dir = mkdtempSync(join(tmpdir(), "mind-suggestion-snap-"));
+    const dbPath = join(dir, "mind.db");
+    const backupDir = join(dir, "backup");
+    try {
+      let snapshotId = "";
+      const store = new MindStore(dbPath, { backupDir });
+      try {
+        const a = store.createNode({ title: "A", body: "a", x: 0, y: 0 });
+        const b = store.createNode({ title: "B", body: "b", x: 10, y: 0 });
+        const insight = store.createInsight({
+          title: "Insight",
+          narrative: "n",
+          node_ids: [a.id, b.id],
+        });
+        const suggestion = store.createSuggestion({
+          kind: "experiment",
+          title: "Original suggestion",
+          body: "Try a small test.",
+          rationale: "Grounded.",
+          node_ids: [a.id, b.id],
+          insight_id: insight.id,
+          status: "accepted",
+          decision_reason: "Worth testing",
+          promoted_node_id: b.id,
+        });
+        const baseline = store.writeSnapshot("user", "suggestion baseline");
+        snapshotId = baseline.id;
+        const before = store.getExportJson();
+        expect(before.suggestions).toEqual([suggestion]);
+        expect(store.getSnapshotDetail(baseline.id)?.state.suggestions).toEqual([suggestion]);
+
+        store.deleteSuggestion(suggestion.id);
+        const added = store.createSuggestion({
+          title: "Added later",
+          body: "later body",
+          status: "rejected",
+          decision_reason: "Not needed",
+        });
+        expect(store.getExportJson().suggestions.some((item) => item.id === added.id)).toBe(true);
+
+        store.restoreSnapshot(baseline.id);
+        const after = store.getExportJson();
+        expect(after.suggestions).toEqual(before.suggestions);
+        expect(store.getSuggestion(added.id)).toBeNull();
+        expect(store.getSuggestion(suggestion.id)).toEqual(suggestion);
+
+        const fresh = new MindStore(":memory:", { backupDir });
+        try {
+          const recovered = fresh.restoreFromBackupIfEmpty();
+          expect(recovered.restored).toBe(true);
+          expect(fresh.getExportJson().suggestions).toEqual(before.suggestions);
+        } finally {
+          fresh.close();
+        }
+      } finally {
+        store.close();
+      }
+
+      const raw = new Database(dbPath);
+      try {
+        const row = raw.query("SELECT state_blob FROM snapshots WHERE id = ?").get(snapshotId) as {
+          state_blob: string;
+        };
+        const state = JSON.parse(row.state_blob) as { suggestions?: unknown };
+        delete state.suggestions;
+        raw.run("UPDATE snapshots SET state_blob = ? WHERE id = ?", [JSON.stringify(state), snapshotId]);
+      } finally {
+        raw.close();
+      }
+
+      const reopened = new MindStore(dbPath);
+      try {
+        const detail = reopened.getSnapshotDetail(snapshotId);
+        expect(detail?.state.suggestions).toEqual([]);
+        reopened.restoreSnapshot(snapshotId);
+        expect(reopened.getExportJson().suggestions).toEqual([]);
+        expect(reopened.getGraph().suggestions).toEqual([]);
+        expect(reopened.getGraph().nodes).toHaveLength(2);
+      } finally {
+        reopened.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("applyStateDump nulls suggestion insight_id and promoted_node_id absent from partial snapshots", () => {
+    const dir = mkdtempSync(join(tmpdir(), "mind-suggestion-partial-"));
+    const dbPath = join(dir, "mind.db");
+    try {
+      let snapshotId = "";
+      let suggestionId = "";
+      let keptNodeId = "";
+      const store = new MindStore(dbPath);
+      try {
+        const a = store.createNode({ title: "A", body: "a", x: 0, y: 0 });
+        const b = store.createNode({ title: "B", body: "b", x: 10, y: 0 });
+        keptNodeId = a.id;
+        const insight = store.createInsight({
+          title: "Insight",
+          narrative: "n",
+          node_ids: [a.id, b.id],
+        });
+        const suggestion = store.createSuggestion({
+          title: "Partial suggestion",
+          body: "b",
+          insight_id: insight.id,
+          status: "accepted",
+          decision_reason: "Useful",
+          promoted_node_id: b.id,
+        });
+        suggestionId = suggestion.id;
+        snapshotId = store.writeSnapshot("user", "partial suggestion baseline").id;
+      } finally {
+        store.close();
+      }
+
+      const raw = new Database(dbPath);
+      try {
+        const row = raw.query("SELECT state_blob FROM snapshots WHERE id = ?").get(snapshotId) as {
+          state_blob: string;
+        };
+        const state = JSON.parse(row.state_blob) as {
+          nodes: Array<{ id: string }>;
+          insights?: unknown;
+        };
+        state.nodes = state.nodes.filter((node) => node.id === keptNodeId);
+        delete state.insights;
+        raw.run("UPDATE snapshots SET state_blob = ? WHERE id = ?", [JSON.stringify(state), snapshotId]);
+      } finally {
+        raw.close();
+      }
+
+      const reopened = new MindStore(dbPath);
+      try {
+        reopened.restoreSnapshot(snapshotId);
+        const restored = reopened.getSuggestion(suggestionId);
+        expect(restored).not.toBeNull();
+        expect(restored?.insight_id).toBeNull();
         expect(restored?.promoted_node_id).toBeNull();
         expect(reopened.getGraph().nodes.map((node) => node.id)).toEqual([keptNodeId]);
       } finally {

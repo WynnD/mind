@@ -17,6 +17,9 @@ import type {
   ResearchSolution,
   SnapshotSummary,
   SourceMeta,
+  Suggestion,
+  SuggestionKind,
+  SuggestionStatus,
   Task,
   TaskStatus,
 } from "../../src/db/types";
@@ -38,6 +41,9 @@ export type {
   ResearchSolution,
   SnapshotSummary,
   SourceMeta,
+  Suggestion,
+  SuggestionKind,
+  SuggestionStatus,
   Task,
   TaskStatus,
 };
@@ -201,6 +207,7 @@ export interface SnapshotDetailState {
   proposals: Proposal[];
   tasks: Task[];
   insights?: Insight[];
+  suggestions?: Suggestion[];
 }
 
 export interface SnapshotDetailResponse {
@@ -234,6 +241,36 @@ export interface PromoteInsightResponse {
   node: MindNode;
   edges: Edge[];
   reused: boolean;
+  graph: GraphState;
+}
+
+export interface GenerateSuggestionsResponse {
+  summary: string;
+  created: Suggestion[];
+  skipped_duplicates: number;
+  graph: GraphState;
+}
+
+export interface RespondSuggestionResponse {
+  suggestion: Suggestion;
+  graph: GraphState;
+}
+
+export interface UpdateSuggestionResponse {
+  suggestion: Suggestion;
+  graph: GraphState;
+}
+
+export interface PromoteSuggestionResponse {
+  suggestion: Suggestion;
+  node: MindNode;
+  edges: Edge[];
+  reused: boolean;
+  graph: GraphState;
+}
+
+export interface DeleteSuggestionResponse {
+  ok: boolean;
   graph: GraphState;
 }
 
@@ -537,4 +574,44 @@ export function promoteInsight(
     method: "POST",
     body: JSON.stringify(input ?? {}),
   });
+}
+
+export function generateSuggestions(
+  input?: { insight_id?: string },
+): Promise<GenerateSuggestionsResponse> {
+  return request<GenerateSuggestionsResponse>("/suggestions/generate", {
+    method: "POST",
+    body: JSON.stringify(input ?? {}),
+  });
+}
+
+export function respondToSuggestion(
+  id: string,
+  input: { status: "accepted" | "rejected"; decision_reason: string },
+): Promise<RespondSuggestionResponse> {
+  return request<RespondSuggestionResponse>(`/suggestions/${encoded(id)}/respond`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function updateSuggestion(
+  id: string,
+  patch: { decision_reason: string },
+): Promise<UpdateSuggestionResponse> {
+  return request<UpdateSuggestionResponse>(`/suggestions/${encoded(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify(patch),
+  });
+}
+
+export function promoteSuggestion(id: string): Promise<PromoteSuggestionResponse> {
+  return request<PromoteSuggestionResponse>(`/suggestions/${encoded(id)}/promote`, {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+}
+
+export function deleteSuggestion(id: string): Promise<DeleteSuggestionResponse> {
+  return request<DeleteSuggestionResponse>(`/suggestions/${encoded(id)}`, { method: "DELETE" });
 }

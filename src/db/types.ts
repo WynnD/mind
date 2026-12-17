@@ -153,6 +153,25 @@ export interface Insight {
   updated_at: string;
 }
 
+export type SuggestionKind = "question" | "idea" | "connection" | "experiment";
+export type SuggestionStatus = "pending" | "accepted" | "rejected";
+
+export interface Suggestion {
+  id: string;
+  kind: SuggestionKind;
+  title: string;
+  body: string;
+  rationale: string;
+  node_ids: string[];
+  insight_id: string | null;
+  status: SuggestionStatus;
+  decision_reason: string | null;
+  decided_at: string | null;
+  promoted_node_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface SnapshotSummary {
   id: string;
   created_at: string;
@@ -169,6 +188,7 @@ export interface GraphState {
   snapshots: SnapshotSummary[];
   tasks: Task[];
   insights: Insight[];
+  suggestions: Suggestion[];
   researching_ids?: string[];
   research_enabled?: boolean;
 }

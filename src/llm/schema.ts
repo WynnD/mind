@@ -225,3 +225,21 @@ export const InsightDiscoverSchema = z.object({
 });
 
 export type InsightDiscover = z.infer<typeof InsightDiscoverSchema>;
+
+export const SuggestionKindSchema = z.enum(["question", "idea", "connection", "experiment"]);
+
+export const SuggestionCandidateSchema = z.object({
+  kind: SuggestionKindSchema.default("question"),
+  title: z.string().trim().min(1).max(100),
+  body: z.string().trim().min(1).max(1200),
+  rationale: z.string().trim().max(400).default(""),
+  node_ids: z.array(z.string().min(1)).max(6).default([]),
+  insight_id: z.string().min(1).nullable().optional(),
+});
+
+export const SuggestionGenerateSchema = z.object({
+  summary: z.string().trim().min(1).max(400),
+  suggestions: z.array(SuggestionCandidateSchema).max(6).default([]),
+});
+
+export type SuggestionGenerate = z.infer<typeof SuggestionGenerateSchema>;
