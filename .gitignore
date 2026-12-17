@@ -1,0 +1,13 @@
+node_modules/
+dist/
+web/node_modules/
+web/dist/
+data/
+backups/
+*.db
+*.db-wal
+*.db-shm
+.env
+.env.*
+!.env.example
+.DS_Store

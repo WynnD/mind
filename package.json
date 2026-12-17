@@ -1,0 +1,24 @@
+{
+  "name": "mind",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "bun --watch src/index.ts",
+    "start": "bun src/index.ts",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit && cd web && bun run typecheck",
+    "build": "cd web && bun run build"
+  },
+  "dependencies": {
+    "@mozilla/readability": "^0.6.0",
+    "d3-force": "^3.0.0",
+    "linkedom": "^0.18.15",
+    "zod": "^3.24.0"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "@types/d3-force": "^3.0.10",
+    "@types/mozilla__readability": "^0.4.2",
+    "typescript": "^5.7.0"
+  }
+}
