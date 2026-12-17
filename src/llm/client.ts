@@ -54,7 +54,9 @@ export class OpenAiLlmClient implements LlmClient {
               .filter((model) => model.length > 0)
           : null;
     }
-    this.timeoutMs = options?.timeoutMs ?? 180000;
+    const envTimeout = Number(process.env.LLM_TIMEOUT_MS);
+    this.timeoutMs =
+      options?.timeoutMs ?? (Number.isFinite(envTimeout) && envTimeout > 0 ? envTimeout : 180000);
 
     this.assertAllowed(this.model);
     this.assertAllowed(this.thinkingModel);
@@ -73,7 +75,11 @@ export class OpenAiLlmClient implements LlmClient {
     const headers: Record<string, string> = { "Content-Type": "application/json" };
     if (this.apiKey !== undefined) headers.Authorization = `Bearer ${this.apiKey}`;
 
-    const response = await fetch(`${this.baseUrl.replace(/\/+$/, "")}/v1/chat/completions`, {
+    const trimmedBase = this.baseUrl.replace(/\/+$/, "");
+    const endpoint = trimmedBase.endsWith("/v1")
+      ? `${trimmedBase}/chat/completions`
+      : `${trimmedBase}/v1/chat/completions`;
+    const response = await fetch(endpoint, {
       method: "POST",
       headers,
       body: JSON.stringify({

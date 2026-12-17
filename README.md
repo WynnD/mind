@@ -35,11 +35,12 @@ docker pull ghcr.io/wynnd/mind:latest
 | `DB_PATH` | `./data/mind.db` | SQLite database path |
 | `BACKUP_DIR` | `./backups` | Directory for SQLite backups (backups run when set) |
 | `BACKUP_INTERVAL_MS` | `900000` | Backup interval in milliseconds |
-| `LLM_URL` | `http://127.0.0.1:8080` | OpenAI-compatible API base URL |
+| `LLM_URL` | `http://127.0.0.1:8080` | OpenAI-compatible API base URL (with or without `/v1`) |
 | `LLM_MODEL` | `gpt-4o-mini` | Model for the fast tier |
 | `LLM_THINKING_MODEL` | `gpt-4o` | Model for the thinking tier (defaults to `LLM_MODEL`) |
-| `LLM_API_KEY` | unset | Bearer token for the LLM API |
+| `LLM_API_KEY` | unset | Bearer token (`Authorization: Bearer ...`) for the LLM API |
 | `LLM_ALLOWED_MODELS` | unset | Comma-separated allowlist; unset allows any model |
+| `LLM_TIMEOUT_MS` | `180000` | Per-request LLM timeout in milliseconds |
 | `SEARXNG_URL` | unset | SearXNG instance for research briefs |
 | `MIND_AUTH_PASSWORD` | unset | Password login (open access when unset) |
 | `MIND_SESSION_SECRET` | unset | Secret for signing session cookies |

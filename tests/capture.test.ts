@@ -220,6 +220,32 @@ describe("OpenAiLlmClient guardrails", () => {
     }
   });
 
+  test("accepts baseUrl with trailing /v1 and honors LLM_TIMEOUT_MS", async () => {
+    const seenPaths: string[] = [];
+    const server = Bun.serve({
+      port: 0,
+      fetch: async (req) => {
+        seenPaths.push(new URL(req.url).pathname);
+        return Response.json({ choices: [{ message: { content: "{}" } }] });
+      },
+    });
+    const prevTimeout = process.env.LLM_TIMEOUT_MS;
+    process.env.LLM_TIMEOUT_MS = "45000";
+    try {
+      const withV1 = new OpenAiLlmClient({
+        baseUrl: `http://127.0.0.1:${server.port}/v1/`,
+        model: "gpt-4o-mini",
+      });
+      expect(withV1.timeoutMs).toBe(45000);
+      await withV1.chatJson("sys", "usr");
+      expect(seenPaths).toEqual(["/v1/chat/completions"]);
+    } finally {
+      if (prevTimeout === undefined) delete process.env.LLM_TIMEOUT_MS;
+      else process.env.LLM_TIMEOUT_MS = prevTimeout;
+      server.stop(true);
+    }
+  });
+
   test("surfaces non-OK responses", async () => {
     const server = Bun.serve({
       port: 0,
