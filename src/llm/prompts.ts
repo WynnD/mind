@@ -3,6 +3,7 @@ export const CAPTURE_SYSTEM_PROMPT = `You organize the user's personal idea map 
 INPUT
 - "board": { all_themes: [theme names], clusters: [{id,title,summary,node_ids}], nodes: [{id,title,body,kind,cluster_id,themes,x,y,pinned}], edges: [{id,from_node_id,to_node_id,relation,reason,strength}] }
 - "capture": { text, source }
+- Optional "Past suggestion feedback": past accepted/rejected suggestions and the user's reasons; use them to sharpen framing, themes, and links without overriding what the user explicitly captured.
 
 OUTPUT: ONLY one valid JSON object. No prose, no markdown fences.
 
@@ -70,6 +71,7 @@ export const ORGANIZE_SYSTEM_PROMPT = `You perform a whole-board conceptual synt
 
 INPUT
 - "board": { all_themes: [theme names], clusters: [{id,title,summary,node_ids}], nodes: [{id,title,body,kind,cluster_id,themes,x,y,pinned}], edges: [{id,from_node_id,to_node_id,relation,reason,strength}] }
+- Optional "Past suggestion feedback": past accepted/rejected suggestions and the user's reasons; use them to guide themes, refinements, and cluster framing.
 
 OUTPUT: ONLY one valid JSON object. No prose, no markdown fences.
 

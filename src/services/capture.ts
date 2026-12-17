@@ -199,11 +199,14 @@ export function CaptureService(store: MindStore, llm: LlmClient): CaptureService
       captured_at: input.captured_at,
     });
     const board = store.getCompactBoardSummary();
+    const userFeedback = store.listSuggestionFeedback(20);
+    const feedbackBlock =
+      userFeedback.length > 0 ? `\n\nPast suggestion feedback (accepted/rejected with reasons):\n${JSON.stringify(userFeedback)}` : "";
 
     try {
       const raw = await llm.chatJson(
         CAPTURE_SYSTEM_PROMPT,
-        `Existing board JSON:\n${JSON.stringify(board)}\n\nNew capture (${capture.source}):\n${text}`,
+        `Existing board JSON:\n${JSON.stringify(board)}${feedbackBlock}\n\nNew capture (${capture.source}):\n${text}`,
         { maxTokens: 65536 },
       );
       const parsedJson: unknown = JSON.parse(raw);
@@ -801,9 +804,12 @@ export function CaptureService(store: MindStore, llm: LlmClient): CaptureService
 
   async function organizeBoard(): Promise<OrganizeResult> {
     const board = store.getCompactBoardSummary();
+    const userFeedback = store.listSuggestionFeedback(20);
+    const feedbackBlock =
+      userFeedback.length > 0 ? `\n\nPast suggestion feedback (accepted/rejected with reasons):\n${JSON.stringify(userFeedback)}` : "";
     const raw = await llm.chatJson(
       ORGANIZE_SYSTEM_PROMPT,
-      `Full board JSON:\n${JSON.stringify(board)}`,
+      `Full board JSON:\n${JSON.stringify(board)}${feedbackBlock}`,
       // Thinking tier: needs 64K completion budget so reasoning tokens never starve JSON output.
       { tier: "thinking", maxTokens: 65536 },
     );

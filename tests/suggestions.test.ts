@@ -1085,6 +1085,57 @@ describe("HTTP suggestions routes", () => {
     }
   });
 
+  test("capture and organizeBoard include recorded suggestion feedback reasons in prompts", async () => {
+    const store = new MindStore(":memory:");
+    try {
+      const seed = seedBoard(store);
+      store.createSuggestion({
+        kind: "experiment",
+        title: "Keep weekly reviews lightweight",
+        body: "Use a 10-minute review checklist.",
+        node_ids: [seed.a.id],
+        status: "accepted",
+        decision_reason: "Short check-ins work better than long planning sessions",
+      });
+      const captureCalls: Array<{ system: string; user: string }> = [];
+      const captureLlm: LlmClient = {
+        async chatJson(system, user) {
+          captureCalls.push({ system, user });
+          if (captureCalls.length === 1) {
+            return JSON.stringify({
+              nodes_to_add: [{ temp_id: "t1", title: "Short review", body: "Keep it brief.", themes: ["Habits"] }],
+              edges_to_add: [],
+              clusters_to_create: [],
+              theme_updates: [],
+              proposals: [],
+            });
+          }
+          return JSON.stringify({
+            summary: "Organized",
+            clusters_to_create: [],
+            cluster_assignments: [],
+            node_themes: [],
+            edge_strengths: [],
+            node_refinements: [],
+            cluster_refinements: [],
+            proposals: [],
+          });
+        },
+      };
+      const service = CaptureService(store, captureLlm);
+      await service.ingestCapture({ text: "Keep reviews short", source: "web" });
+      await service.organizeBoard();
+
+      expect(captureCalls).toHaveLength(2);
+      expect(captureCalls[0]?.user).toContain("Past suggestion feedback");
+      expect(captureCalls[0]?.user).toContain("Short check-ins work better than long planning sessions");
+      expect(captureCalls[1]?.user).toContain("Past suggestion feedback");
+      expect(captureCalls[1]?.user).toContain("Short check-ins work better than long planning sessions");
+    } finally {
+      store.close();
+    }
+  });
+
   test("suggestions routes enforce password auth with 401 when unauthenticated", async () => {
     const PASSWORD = "correct horse battery staple";
     const h = harness({ authPassword: PASSWORD });
