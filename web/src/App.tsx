@@ -27,12 +27,14 @@ import {
   createNode,
   createTask,
   deleteEdge,
+  deleteSuggestion,
   deleteTask,
   dismissClusterResearch,
   dismissInsight,
   dismissNodeResearch,
   discoverInsights,
   draftInsight,
+  generateSuggestions,
   getGraph,
   getAuthStatus,
   getSnapshotDetail,
@@ -40,7 +42,9 @@ import {
   logout,
   organizeBoard,
   promoteInsight,
+  promoteSuggestion,
   rejectProposal,
+  respondToSuggestion,
   researchCluster,
   researchNode,
   restoreSnapshot,
@@ -49,6 +53,7 @@ import {
   updateEdge,
   updateInsight,
   updateNode,
+  updateSuggestion,
   updateTask,
   uploadMedia,
   type EdgeStrength,
@@ -623,7 +628,9 @@ function Board({ initialGraph = null, authRequired, onSessionExpired, onLogout }
   const [toast, setToast] = useState<string | null>(null);
   const [activeTheme, setActiveTheme] = useState<string | null>(null);
   const [insightsOpen, setInsightsOpen] = useState(false);
+  const [insightsTab, setInsightsTab] = useState<"insights" | "suggestions">("insights");
   const [discoveringInsights, setDiscoveringInsights] = useState(false);
+  const [generatingSuggestions, setGeneratingSuggestions] = useState(false);
   const [activeInsightId, setActiveInsightId] = useState<string | null>(null);
   const [insightPickingMode, setInsightPickingMode] = useState(false);
   const [insightPickedNodeIds, setInsightPickedNodeIds] = useState<string[]>([]);
@@ -747,6 +754,7 @@ function Board({ initialGraph = null, authRequired, onSessionExpired, onLogout }
       captures: timelineDetail.state.captures,
       tasks: timelineDetail.state.tasks,
       insights: timelineDetail.state.insights ?? [],
+      suggestions: timelineDetail.state.suggestions ?? [],
     };
   }, [graph, timelineDetail]);
 
@@ -1165,6 +1173,91 @@ function Board({ initialGraph = null, authRequired, onSessionExpired, onLogout }
       setHighlightedIds([result.node.id]);
       setToast(result.reused ? "Opened existing bridging card" : "Created bridging card from hypothesis");
       focusNodes([result.node.id]);
+    } catch (error: unknown) {
+      reportError(error);
+    }
+  }
+
+  async function handleGenerateSuggestions(insightId?: string): Promise<void> {
+    if (generatingSuggestions) return;
+    setGeneratingSuggestions(true);
+    try {
+      const result = await generateSuggestions(
+        insightId !== undefined ? { insight_id: insightId } : undefined,
+      );
+      setGraph(result.graph);
+      setInsightsOpen(true);
+      setInsightsTab("suggestions");
+      const createdCount = result.created.length;
+      const summary = result.summary.trim();
+      const dedupeNote =
+        result.skipped_duplicates > 0
+          ? ` (${result.skipped_duplicates} duplicate${result.skipped_duplicates === 1 ? "" : "s"} skipped)`
+          : "";
+      setToast(
+        `${summary.length > 0 ? summary : "Generated suggestions"} — ${createdCount} new ${
+          createdCount === 1 ? "suggestion" : "suggestions"
+        }${dedupeNote}`,
+      );
+    } catch (error: unknown) {
+      reportError(error);
+    } finally {
+      setGeneratingSuggestions(false);
+    }
+  }
+
+  async function handleRespondSuggestion(
+    id: string,
+    status: "accepted" | "rejected",
+    reason: string,
+  ): Promise<boolean> {
+    try {
+      const result = await respondToSuggestion(id, {
+        status,
+        decision_reason: reason.trim(),
+      });
+      setGraph(result.graph);
+      setToast(
+        result.suggestion.status === "accepted"
+          ? "Suggestion accepted — reason recorded"
+          : "Suggestion rejected — reason recorded",
+      );
+      return true;
+    } catch (error: unknown) {
+      reportError(error);
+      return false;
+    }
+  }
+
+  async function handleUpdateSuggestionReason(id: string, reason: string): Promise<boolean> {
+    try {
+      const result = await updateSuggestion(id, { decision_reason: reason.trim() });
+      setGraph(result.graph);
+      setToast("Suggestion reason updated");
+      return true;
+    } catch (error: unknown) {
+      reportError(error);
+      return false;
+    }
+  }
+
+  async function handlePromoteSuggestion(id: string): Promise<void> {
+    try {
+      const result = await promoteSuggestion(id);
+      setGraph(result.graph);
+      setHighlightedIds([result.node.id]);
+      setToast(result.reused ? "Opened existing suggestion card" : "Created card from suggestion");
+      focusNodes([result.node.id]);
+    } catch (error: unknown) {
+      reportError(error);
+    }
+  }
+
+  async function handleDeleteSuggestion(id: string): Promise<void> {
+    try {
+      const result = await deleteSuggestion(id);
+      setGraph(result.graph);
+      setToast("Suggestion deleted");
     } catch (error: unknown) {
       reportError(error);
     }
@@ -1705,6 +1798,9 @@ function Board({ initialGraph = null, authRequired, onSessionExpired, onLogout }
     (insight) => insight.status === "saved" || insight.status === "suggested",
   ).length;
   const suggestedInsightCount = graph.insights.filter((insight) => insight.status === "suggested").length;
+  const pendingSuggestionCount = graph.suggestions.filter(
+    (suggestion) => suggestion.status === "pending",
+  ).length;
   const singularResearchingTitle =
     researchingIds.length === 1
       ? graph.nodes.find((item) => item.id === researchingIds[0])?.title ??
@@ -1747,6 +1843,7 @@ function Board({ initialGraph = null, authRequired, onSessionExpired, onLogout }
         onToggleInsights={() => setInsightsOpen((open) => !open)}
         insightCount={insightCount}
         suggestedInsightCount={suggestedInsightCount}
+        pendingSuggestionCount={pendingSuggestionCount}
         checklistOpen={checklistOpen}
         onToggleChecklist={handleToggleChecklist}
         todoCount={todoCount}
@@ -1966,8 +2063,11 @@ function Board({ initialGraph = null, authRequired, onSessionExpired, onLogout }
         {insightsOpen && !timelineOpen ? (
           <InsightsDrawer
             graph={graph}
+            activeTab={insightsTab}
+            onTabChange={setInsightsTab}
             activeInsightId={activeInsightId}
             discovering={discoveringInsights}
+            generatingSuggestions={generatingSuggestions}
             busy={busy}
             pickingMode={insightPickingMode}
             pickedNodeIds={insightPickedNodeIds}
@@ -1978,6 +2078,11 @@ function Board({ initialGraph = null, authRequired, onSessionExpired, onLogout }
             onUpdate={handleUpdateInsight}
             onDismiss={handleDismissInsight}
             onPromote={handlePromoteInsight}
+            onGenerateSuggestions={handleGenerateSuggestions}
+            onRespondSuggestion={handleRespondSuggestion}
+            onUpdateSuggestionReason={handleUpdateSuggestionReason}
+            onPromoteSuggestion={handlePromoteSuggestion}
+            onDeleteSuggestion={handleDeleteSuggestion}
             onSpotlight={handleSpotlightInsight}
             onSelectNode={handleInsightSelectNode}
             onPickingModeChange={setInsightPickingMode}

@@ -3,9 +3,13 @@ import {
   ArrowUp,
   ArrowUpRight,
   Check,
+  ChevronDown,
+  ChevronRight,
   Eye,
   HelpCircle,
+  Lightbulb,
   Loader2,
+  MessageSquarePlus,
   MousePointerClick,
   Pencil,
   Plus,
@@ -15,12 +19,15 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { GraphState, Insight, InsightPatch, NewInsightInput } from "../api";
+import type { GraphState, Insight, InsightPatch, NewInsightInput, Suggestion } from "../api";
 
 interface InsightsDrawerProps {
   graph: GraphState;
+  activeTab: "insights" | "suggestions";
+  onTabChange: (tab: "insights" | "suggestions") => void;
   activeInsightId: string | null;
   discovering: boolean;
+  generatingSuggestions: boolean;
   busy: boolean;
   pickingMode: boolean;
   pickedNodeIds: string[];
@@ -33,6 +40,15 @@ interface InsightsDrawerProps {
   onUpdate: (id: string, patch: InsightPatch) => Promise<boolean>;
   onDismiss: (id: string) => Promise<void>;
   onPromote: (id: string) => Promise<void>;
+  onGenerateSuggestions: (insightId?: string) => Promise<void>;
+  onRespondSuggestion: (
+    id: string,
+    status: "accepted" | "rejected",
+    reason: string,
+  ) => Promise<boolean>;
+  onUpdateSuggestionReason: (id: string, reason: string) => Promise<boolean>;
+  onPromoteSuggestion: (id: string) => Promise<void>;
+  onDeleteSuggestion: (id: string) => Promise<void>;
   onSpotlight: (id: string | null) => void;
   onSelectNode: (nodeId: string) => void;
   onPickingModeChange: (active: boolean) => void;
@@ -41,8 +57,11 @@ interface InsightsDrawerProps {
 
 export function InsightsDrawer({
   graph,
+  activeTab,
+  onTabChange,
   activeInsightId,
   discovering,
+  generatingSuggestions,
   busy,
   pickingMode,
   pickedNodeIds,
@@ -53,6 +72,11 @@ export function InsightsDrawer({
   onUpdate,
   onDismiss,
   onPromote,
+  onGenerateSuggestions,
+  onRespondSuggestion,
+  onUpdateSuggestionReason,
+  onPromoteSuggestion,
+  onDeleteSuggestion,
   onSpotlight,
   onSelectNode,
   onPickingModeChange,
@@ -93,6 +117,54 @@ export function InsightsDrawer({
     () => graph.insights.filter((insight) => insight.status === "saved"),
     [graph.insights],
   );
+  const suggestions = useMemo(() => graph.suggestions ?? [], [graph.suggestions]);
+  const pendingSuggestions = useMemo(
+    () => suggestions.filter((suggestion) => suggestion.status === "pending"),
+    [suggestions],
+  );
+  const decidedSuggestions = useMemo(
+    () => suggestions.filter((suggestion) => suggestion.status !== "pending"),
+    [suggestions],
+  );
+  const insightsById = useMemo(
+    () => new Map(graph.insights.map((insight) => [insight.id, insight] as const)),
+    [graph.insights],
+  );
+
+  const [respondingId, setRespondingId] = useState<string | null>(null);
+  const [respondingStatus, setRespondingStatus] = useState<"accepted" | "rejected">("accepted");
+  const [reasonDraft, setReasonDraft] = useState("");
+  const [submittingSuggestion, setSubmittingSuggestion] = useState(false);
+  const [editingReasonId, setEditingReasonId] = useState<string | null>(null);
+  const [reasonEditDraft, setReasonEditDraft] = useState("");
+  const [updatingReason, setUpdatingReason] = useState(false);
+  const [decidedOpen, setDecidedOpen] = useState(() => pendingSuggestions.length === 0);
+
+  const previousPendingCountRef = useRef(pendingSuggestions.length);
+  useEffect(() => {
+    const previous = previousPendingCountRef.current;
+    previousPendingCountRef.current = pendingSuggestions.length;
+    if (pendingSuggestions.length === 0 && previous > 0) setDecidedOpen(true);
+  }, [pendingSuggestions.length]);
+
+  useEffect(() => {
+    if (
+      respondingId !== null &&
+      !suggestions.some((suggestion) => suggestion.id === respondingId && suggestion.status === "pending")
+    ) {
+      setRespondingId(null);
+      setReasonDraft("");
+    }
+    if (
+      editingReasonId !== null &&
+      !suggestions.some(
+        (suggestion) => suggestion.id === editingReasonId && suggestion.status !== "pending",
+      )
+    ) {
+      setEditingReasonId(null);
+      setReasonEditDraft("");
+    }
+  }, [suggestions, respondingId, editingReasonId]);
 
   const normalizedQuery = pickerQuery.trim().toLowerCase();
   const pickerMatches = useMemo(() => {
@@ -108,6 +180,27 @@ export function InsightsDrawer({
     const node = nodesById.get(nodeId);
     if (node === undefined) return "archived card";
     return node.title.trim().length > 0 ? node.title : "Untitled card";
+  }
+
+  function suggestionKindLabel(kind: Suggestion["kind"]): string {
+    switch (kind) {
+      case "question":
+        return "Question";
+      case "experiment":
+        return "Experiment";
+      case "connection":
+        return "Connection";
+      case "idea":
+      default:
+        return "Idea";
+    }
+  }
+
+  function insightLabel(insight: Insight): string {
+    const title = insight.title.trim();
+    if (title.length > 0) return title;
+    const narrative = insight.narrative.trim();
+    return narrative.length > 0 ? narrative : "Untitled insight";
   }
 
   function resetComposerState(): void {
@@ -230,12 +323,357 @@ export function InsightsDrawer({
     }
   }
 
+  function openResponse(suggestion: Suggestion, status: "accepted" | "rejected"): void {
+    setEditingReasonId(null);
+    setReasonEditDraft("");
+    setRespondingId(suggestion.id);
+    setRespondingStatus(status);
+    setReasonDraft("");
+  }
+
+  function cancelResponse(): void {
+    setRespondingId(null);
+    setReasonDraft("");
+  }
+
+  async function confirmResponse(): Promise<void> {
+    const suggestionId = respondingId;
+    const reason = reasonDraft.trim();
+    if (suggestionId === null || reason.length === 0 || submittingSuggestion) return;
+    setSubmittingSuggestion(true);
+    try {
+      const ok = await onRespondSuggestion(suggestionId, respondingStatus, reason);
+      if (ok) {
+        setRespondingId(null);
+        setReasonDraft("");
+        setDecidedOpen(true);
+      }
+    } finally {
+      setSubmittingSuggestion(false);
+    }
+  }
+
+  function startReasonEdit(suggestion: Suggestion): void {
+    setRespondingId(null);
+    setReasonDraft("");
+    setEditingReasonId(suggestion.id);
+    setReasonEditDraft(suggestion.decision_reason ?? "");
+  }
+
+  function cancelReasonEdit(): void {
+    setEditingReasonId(null);
+    setReasonEditDraft("");
+  }
+
+  async function saveReasonEdit(): Promise<void> {
+    const suggestionId = editingReasonId;
+    const reason = reasonEditDraft.trim();
+    if (suggestionId === null || reason.length === 0 || updatingReason) return;
+    setUpdatingReason(true);
+    try {
+      const ok = await onUpdateSuggestionReason(suggestionId, reason);
+      if (ok) {
+        setEditingReasonId(null);
+        setReasonEditDraft("");
+      }
+    } finally {
+      setUpdatingReason(false);
+    }
+  }
+
+  function renderInsightChip(insight: Insight): ReactNode {
+    return (
+      <button
+        key={`insight-chip:${insight.id}`}
+        type="button"
+        className="suggestion-insight-chip"
+        onClick={() => {
+          onTabChange("insights");
+          onSpotlight(insight.id);
+        }}
+        title={`Spotlight ${insightLabel(insight)} on the canvas`}
+      >
+        <Lightbulb size={11} aria-hidden />
+        <span className="suggestion-insight-chip-text">Insight: {insightLabel(insight)}</span>
+      </button>
+    );
+  }
+
+  function renderNodeChips(nodeIds: string[]): ReactNode {
+    if (nodeIds.length === 0) return null;
+    return (
+      <div className="insight-step-chips">
+        {nodeIds.map((nodeId, index) => (
+          <button
+            key={`${nodeId}:${index}`}
+            type="button"
+            className="insight-step-chip suggestion-node-chip"
+            onClick={() => onSelectNode(nodeId)}
+            title={`Select ${titleOf(nodeId)} on the canvas`}
+          >
+            <span className="insight-step-chip-title">{titleOf(nodeId)}</span>
+          </button>
+        ))}
+      </div>
+    );
+  }
+
+  function renderResponseForm(suggestionId: string, status: "accepted" | "rejected"): ReactNode {
+    const isAccept = status === "accepted";
+    const label = isAccept
+      ? "Why accept? (required — helps AI learn)"
+      : "Why reject? (required — helps AI learn)";
+    const placeholder = isAccept
+      ? "e.g. Matches how I actually work — explore this further"
+      : "e.g. Too rigid; I prefer looser weekly check-ins";
+    const confirmLabel = isAccept ? "Confirm Accept" : "Confirm Reject";
+    return (
+      <form
+        className={`suggestion-reason-form is-${status}`}
+        onSubmit={(event) => {
+          event.preventDefault();
+          void confirmResponse();
+        }}
+        onKeyDown={(event) => {
+          if (event.key !== "Escape") return;
+          event.preventDefault();
+          event.stopPropagation();
+          cancelResponse();
+        }}
+      >
+        <label className="suggestion-reason-label" htmlFor={`suggestion-reason-${suggestionId}`}>
+          {label}
+        </label>
+        <textarea
+          id={`suggestion-reason-${suggestionId}`}
+          className="suggestion-reason-input"
+          rows={2}
+          autoFocus
+          value={reasonDraft}
+          onChange={(event) => setReasonDraft(event.target.value)}
+          placeholder={placeholder}
+        />
+        <div className="suggestion-reason-actions">
+          <button type="button" className="suggestion-reason-cancel" onClick={cancelResponse}>
+            Cancel
+          </button>
+          <button
+            type="submit"
+            className={`suggestion-confirm-button is-${status}`}
+            disabled={reasonDraft.trim().length === 0 || submittingSuggestion}
+          >
+            {confirmLabel}
+          </button>
+        </div>
+      </form>
+    );
+  }
+
+  function renderGetSuggestionsButton(): ReactNode {
+    return (
+      <button
+        type="button"
+        className="insights-discover-button"
+        onClick={() => void onGenerateSuggestions()}
+        disabled={generatingSuggestions || graph.nodes.length < 1}
+        title={
+          graph.nodes.length < 1
+            ? "Add at least one card to get suggestions"
+            : "Generate suggestions grounded in the board, insights, and past decisions"
+        }
+      >
+        {generatingSuggestions ? (
+          <Loader2 size={14} className="spin" aria-hidden />
+        ) : (
+          <Sparkles size={14} aria-hidden />
+        )}
+        <span>Get Suggestions</span>
+      </button>
+    );
+  }
+
+  function renderPendingSuggestion(suggestion: Suggestion): ReactNode {
+    const linkedInsight =
+      suggestion.insight_id !== null ? insightsById.get(suggestion.insight_id) ?? null : null;
+    const rationale = suggestion.rationale.trim();
+    const isResponding = respondingId === suggestion.id;
+    return (
+      <article key={suggestion.id} className="suggestion-card">
+        <div className="suggestion-card-header">
+          <span className={`suggestion-kind-pill is-${suggestion.kind}`}>
+            {suggestionKindLabel(suggestion.kind)}
+          </span>
+          {linkedInsight !== null ? renderInsightChip(linkedInsight) : null}
+        </div>
+        <div className="suggestion-card-content">
+          <h4 className="suggestion-title">{suggestion.title}</h4>
+          <p className="suggestion-body">{suggestion.body}</p>
+          {rationale.length > 0 ? (
+            <p className="suggestion-rationale">
+              <span className="suggestion-rationale-label">Why this?</span> {rationale}
+            </p>
+          ) : null}
+        </div>
+        {renderNodeChips(suggestion.node_ids)}
+        {isResponding ? (
+          renderResponseForm(suggestion.id, respondingStatus)
+        ) : (
+          <div className="suggestion-card-actions">
+            <button
+              type="button"
+              className="suggestion-action-button is-accept"
+              onClick={() => openResponse(suggestion, "accepted")}
+            >
+              <Check size={13} aria-hidden />
+              <span>Accept</span>
+            </button>
+            <button
+              type="button"
+              className="suggestion-action-button is-reject"
+              onClick={() => openResponse(suggestion, "rejected")}
+            >
+              <X size={13} aria-hidden />
+              <span>Reject</span>
+            </button>
+          </div>
+        )}
+      </article>
+    );
+  }
+
+  function renderDecidedSuggestion(suggestion: Suggestion): ReactNode {
+    const linkedInsight =
+      suggestion.insight_id !== null ? insightsById.get(suggestion.insight_id) ?? null : null;
+    const promotedNode =
+      suggestion.promoted_node_id !== null ? nodesById.get(suggestion.promoted_node_id) : undefined;
+    const promotedActive = promotedNode !== undefined && promotedNode.status === "active";
+    const isAccepted = suggestion.status === "accepted";
+    const isEditingReason = editingReasonId === suggestion.id;
+    const reason = (suggestion.decision_reason ?? "").trim();
+    return (
+      <article key={suggestion.id} className="suggestion-card is-decided">
+        <div className="suggestion-card-header">
+          <span className={`suggestion-status-pill ${isAccepted ? "is-accepted" : "is-rejected"}`}>
+            {isAccepted ? "Accepted" : "Rejected"}
+          </span>
+          <span className={`suggestion-kind-pill is-${suggestion.kind}`}>
+            {suggestionKindLabel(suggestion.kind)}
+          </span>
+          {linkedInsight !== null ? renderInsightChip(linkedInsight) : null}
+        </div>
+        <div className="suggestion-card-content">
+          <h4 className="suggestion-title">{suggestion.title}</h4>
+          <p className="suggestion-body">{suggestion.body}</p>
+        </div>
+        <div className="suggestion-reason-box">
+          <div className="suggestion-reason-box-header">
+            <span className="suggestion-reason-box-label">Your reason</span>
+            {!isEditingReason ? (
+              <button
+                type="button"
+                className="suggestion-edit-reason-button"
+                onClick={() => startReasonEdit(suggestion)}
+                title="Edit your reason"
+              >
+                <Pencil size={11} aria-hidden />
+                <span>Edit</span>
+              </button>
+            ) : null}
+          </div>
+          {isEditingReason ? (
+            <form
+              className="suggestion-reason-form is-edit"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void saveReasonEdit();
+              }}
+              onKeyDown={(event) => {
+                if (event.key !== "Escape") return;
+                event.preventDefault();
+                event.stopPropagation();
+                cancelReasonEdit();
+              }}
+            >
+              <label className="suggestion-reason-label" htmlFor={`suggestion-reason-edit-${suggestion.id}`}>
+                Edit your reason (required)
+              </label>
+              <textarea
+                id={`suggestion-reason-edit-${suggestion.id}`}
+                className="suggestion-reason-input"
+                rows={2}
+                autoFocus
+                value={reasonEditDraft}
+                onChange={(event) => setReasonEditDraft(event.target.value)}
+                placeholder="Update your reason..."
+              />
+              <div className="suggestion-reason-actions">
+                <button type="button" className="suggestion-reason-cancel" onClick={cancelReasonEdit}>
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="suggestion-confirm-button is-edit"
+                  disabled={reasonEditDraft.trim().length === 0 || updatingReason}
+                >
+                  Save reason
+                </button>
+              </div>
+            </form>
+          ) : (
+            <p className="suggestion-reason-box-text">
+              {reason.length > 0 ? reason : "No reason recorded."}
+            </p>
+          )}
+        </div>
+        {renderNodeChips(suggestion.node_ids)}
+        <div className="suggestion-card-actions">
+          {isAccepted ? (
+            promotedActive && suggestion.promoted_node_id !== null ? (
+              <button
+                type="button"
+                className="suggestion-action-button is-open"
+                onClick={() => {
+                  if (suggestion.promoted_node_id !== null) onSelectNode(suggestion.promoted_node_id);
+                }}
+              >
+                <ArrowUpRight size={13} aria-hidden />
+                <span>Open card</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="suggestion-action-button is-promote"
+                onClick={() => void runMutation(() => onPromoteSuggestion(suggestion.id))}
+                disabled={busy || mutating}
+              >
+                <Plus size={13} aria-hidden />
+                <span>Turn into card</span>
+              </button>
+            )
+          ) : null}
+          <button
+            type="button"
+            className="suggestion-action-button is-danger"
+            onClick={() => void runMutation(() => onDeleteSuggestion(suggestion.id))}
+            disabled={busy || mutating}
+          >
+            <Trash2 size={13} aria-hidden />
+            <span>Delete</span>
+          </button>
+        </div>
+      </article>
+    );
+  }
+
   function renderInsightCard(insight: Insight, variant: "suggested" | "saved"): ReactNode {
     const isActive = activeInsightId === insight.id;
     const hypothesisText = insight.hypothesis.trim();
     const promotedNode =
       insight.promoted_node_id !== null ? nodesById.get(insight.promoted_node_id) : undefined;
     const promotedActive = promotedNode !== undefined && promotedNode.status === "active";
+    const linkedSuggestionCount = suggestions.filter(
+      (suggestion) => suggestion.insight_id === insight.id,
+    ).length;
 
     const toggleSpotlight = (): void => {
       onSpotlight(isActive ? null : insight.id);
@@ -293,6 +731,20 @@ export function InsightsDrawer({
           ))}
         </div>
 
+        {linkedSuggestionCount > 0 ? (
+          <button
+            type="button"
+            className="insight-suggestions-pill"
+            onClick={() => onTabChange("suggestions")}
+            title="Open Suggestions tab"
+          >
+            <MessageSquarePlus size={11} aria-hidden />
+            <span>
+              {linkedSuggestionCount} suggestion{linkedSuggestionCount === 1 ? "" : "s"}
+            </span>
+          </button>
+        ) : null}
+
         <div className="insight-card-actions">
           {variant === "saved" && hypothesisText.length > 0 ? (
             promotedActive ? (
@@ -327,6 +779,20 @@ export function InsightsDrawer({
               {variant === "suggested" ? (isActive ? "Active" : "Spotlight") : isActive ? "Clear" : "Spotlight"}
             </span>
           </button>
+          <button
+            type="button"
+            className="insight-action-button is-suggest-next"
+            onClick={() => void onGenerateSuggestions(insight.id)}
+            disabled={generatingSuggestions}
+            title="Generate suggestions focused on this insight"
+          >
+            {generatingSuggestions ? (
+              <Loader2 size={13} className="spin" aria-hidden />
+            ) : (
+              <MessageSquarePlus size={13} aria-hidden />
+            )}
+            <span>Suggest next</span>
+          </button>
           {variant === "suggested" ? (
             <button
               type="button"
@@ -357,14 +823,48 @@ export function InsightsDrawer({
   }
 
   return (
-    <aside className="insights-panel" role="complementary" aria-label="Insights">
+    <aside className="insights-panel" role="complementary" aria-label="Insights & Suggestions">
       <header className="insights-header">
-        <h2 className="insights-title">Insights</h2>
+        <div className="insights-tabs" role="tablist" aria-label="Insights and Suggestions">
+          <button
+            type="button"
+            role="tab"
+            id="insights-tab-insights"
+            className={`insights-tab${activeTab === "insights" ? " is-active" : ""}`}
+            aria-selected={activeTab === "insights"}
+            aria-controls="insights-tabpanel-insights"
+            onClick={() => onTabChange("insights")}
+          >
+            <span>Insights</span>
+            {suggested.length > 0 ? <span className="insight-badge">{suggested.length}</span> : null}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            id="insights-tab-suggestions"
+            className={`insights-tab${activeTab === "suggestions" ? " is-active" : ""}`}
+            aria-selected={activeTab === "suggestions"}
+            aria-controls="insights-tabpanel-suggestions"
+            onClick={() => onTabChange("suggestions")}
+          >
+            <span>Suggestions</span>
+            {pendingSuggestions.length > 0 ? (
+              <span className="insight-badge is-suggested">{pendingSuggestions.length}</span>
+            ) : null}
+          </button>
+        </div>
         <button type="button" className="icon-button" onClick={onClose} aria-label="Close insights">
           <X size={16} aria-hidden />
         </button>
       </header>
 
+      {activeTab === "insights" ? (
+        <div
+          className="insights-tabpanel"
+          id="insights-tabpanel-insights"
+          role="tabpanel"
+          aria-labelledby="insights-tab-insights"
+        >
       <div className="insights-action-bar">
         <button
           type="button"
@@ -597,6 +1097,58 @@ export function InsightsDrawer({
           </div>
         </div>
       ) : null}
+        </div>
+      ) : (
+        <div
+          className="insights-tabpanel suggestions-tabpanel"
+          id="insights-tabpanel-suggestions"
+          role="tabpanel"
+          aria-labelledby="insights-tab-suggestions"
+        >
+          <div className="insights-action-bar">{renderGetSuggestionsButton()}</div>
+          {pendingSuggestions.length === 0 && decidedSuggestions.length === 0 ? (
+            <div className="insights-empty">
+              <p className="insights-empty-text">
+                Generate AI suggestions grounded in your cards, insights, and past decision reasons.
+              </p>
+              <div className="insights-empty-actions">{renderGetSuggestionsButton()}</div>
+            </div>
+          ) : (
+            <>
+              {pendingSuggestions.length > 0 ? (
+                <section className="insights-section">
+                  <h3 className="insights-section-kicker">Pending ({pendingSuggestions.length})</h3>
+                  <div className="insights-list">
+                    {pendingSuggestions.map((suggestion) => renderPendingSuggestion(suggestion))}
+                  </div>
+                </section>
+              ) : null}
+              {decidedSuggestions.length > 0 ? (
+                <section className="insights-section">
+                  <button
+                    type="button"
+                    className="suggestion-decided-toggle"
+                    onClick={() => setDecidedOpen((open) => !open)}
+                    aria-expanded={decidedOpen}
+                  >
+                    {decidedOpen ? (
+                      <ChevronDown size={14} aria-hidden />
+                    ) : (
+                      <ChevronRight size={14} aria-hidden />
+                    )}
+                    <span>Decided ({decidedSuggestions.length})</span>
+                  </button>
+                  {decidedOpen ? (
+                    <div className="insights-list">
+                      {decidedSuggestions.map((suggestion) => renderDecidedSuggestion(suggestion))}
+                    </div>
+                  ) : null}
+                </section>
+              ) : null}
+            </>
+          )}
+        </div>
+      )}
     </aside>
   );
 }
