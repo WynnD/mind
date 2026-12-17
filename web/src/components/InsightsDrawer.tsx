@@ -101,6 +101,12 @@ export function InsightsDrawer({
     [],
   );
 
+  useEffect(() => {
+    if (activeTab !== "insights") {
+      onPickingModeChangeRef.current(false);
+    }
+  }, [activeTab]);
+
   const nodesById = useMemo(
     () => new Map(graph.nodes.map((node) => [node.id, node] as const)),
     [graph.nodes],
@@ -427,9 +433,10 @@ export function InsightsDrawer({
       ? "e.g. Matches how I actually work — explore this further"
       : "e.g. Too rigid; I prefer looser weekly check-ins";
     const confirmLabel = isAccept ? "Confirm Accept" : "Confirm Reject";
+    const statusClass = isAccept ? "is-accept" : "is-reject";
     return (
       <form
-        className={`suggestion-reason-form is-${status}`}
+        className={`suggestion-reason-form ${statusClass}`}
         onSubmit={(event) => {
           event.preventDefault();
           void confirmResponse();
@@ -459,7 +466,7 @@ export function InsightsDrawer({
           </button>
           <button
             type="submit"
-            className={`suggestion-confirm-button is-${status}`}
+            className={`suggestion-confirm-button ${statusClass}`}
             disabled={reasonDraft.trim().length === 0 || submittingSuggestion}
           >
             {confirmLabel}

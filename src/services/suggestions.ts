@@ -82,69 +82,53 @@ export function SuggestionService(store: MindStore, llm: LlmClient): SuggestionS
       throw new Error(`Suggestions generation response was invalid: ${errorMessage(err)}`);
     }
 
-    const activeNodeIds = new Set(board.nodes.map((node) => node.id));
-    const existingInsightIds = new Set(
-      store.listInsightsFiltered({ includeDismissed: true }).map((insight) => insight.id),
-    );
-    if (focusInsight !== null) existingInsightIds.add(focusInsight.id);
-    const defaultInsightId = opts?.insightId ?? null;
-
-    const seenTitles = new Set(existingSuggestions.map((suggestion) => normalizedTitle(suggestion.title)));
-    let skippedDuplicates = 0;
-    const candidates: Array<{
-      kind: Suggestion["kind"];
-      title: string;
-      body: string;
-      rationale: string;
-      node_ids: string[];
-      insight_id: string | null;
-    }> = [];
-
-    for (const candidate of discovered.suggestions) {
-      const titleKey = normalizedTitle(candidate.title);
-      if (seenTitles.has(titleKey)) {
-        skippedDuplicates += 1;
-        continue;
-      }
-      seenTitles.add(titleKey);
-
-      const filteredNodeIds: string[] = [];
-      const seenNodeIds = new Set<string>();
-      for (const nodeId of candidate.node_ids) {
-        if (!activeNodeIds.has(nodeId) || seenNodeIds.has(nodeId)) continue;
-        seenNodeIds.add(nodeId);
-        filteredNodeIds.push(nodeId);
-      }
-
-      const candidateInsightId =
-        candidate.insight_id !== undefined &&
-        candidate.insight_id !== null &&
-        existingInsightIds.has(candidate.insight_id)
-          ? candidate.insight_id
-          : defaultInsightId;
-
-      candidates.push({
-        kind: candidate.kind,
-        title: candidate.title,
-        body: candidate.body,
-        rationale: candidate.rationale,
-        node_ids: filteredNodeIds,
-        insight_id: candidateInsightId,
-      });
-    }
-
     const summary = discovered.summary.trim();
     const created: Suggestion[] = [];
+    let skippedDuplicates = 0;
+
     store.transaction(() => {
-      for (const candidate of candidates) {
+      const currentNodes = store.getGraph().nodes;
+      const activeNodeIds = new Set(currentNodes.map((node) => node.id));
+      const existingInsightIds = new Set(
+        store.listInsightsFiltered({ includeDismissed: true }).map((insight) => insight.id),
+      );
+      const defaultInsightId =
+        opts?.insightId !== undefined && existingInsightIds.has(opts.insightId) ? opts.insightId : null;
+      const seenTitles = new Set(
+        store.listSuggestionsFiltered().map((suggestion) => normalizedTitle(suggestion.title)),
+      );
+
+      for (const candidate of discovered.suggestions) {
+        const titleKey = normalizedTitle(candidate.title);
+        if (seenTitles.has(titleKey)) {
+          skippedDuplicates += 1;
+          continue;
+        }
+        seenTitles.add(titleKey);
+
+        const filteredNodeIds: string[] = [];
+        const seenNodeIds = new Set<string>();
+        for (const nodeId of candidate.node_ids) {
+          if (!activeNodeIds.has(nodeId) || seenNodeIds.has(nodeId)) continue;
+          seenNodeIds.add(nodeId);
+          filteredNodeIds.push(nodeId);
+        }
+
+        const candidateInsightId =
+          candidate.insight_id !== undefined &&
+          candidate.insight_id !== null &&
+          existingInsightIds.has(candidate.insight_id)
+            ? candidate.insight_id
+            : defaultInsightId;
+
         created.push(
           store.createSuggestion({
             kind: candidate.kind,
             title: candidate.title,
             body: candidate.body,
             rationale: candidate.rationale,
-            node_ids: candidate.node_ids,
-            insight_id: candidate.insight_id,
+            node_ids: filteredNodeIds,
+            insight_id: candidateInsightId,
             status: "pending",
           }),
         );
