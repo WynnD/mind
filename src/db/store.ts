@@ -27,6 +27,9 @@ import type {
   ResearchSolution,
   SnapshotSummary,
   SourceMeta,
+  Suggestion,
+  SuggestionKind,
+  SuggestionStatus,
   Task,
   TaskStatus,
 } from "./types";
@@ -114,6 +117,22 @@ interface InsightRow {
   updated_at: string;
 }
 
+interface SuggestionRow {
+  id: string;
+  kind: string;
+  title: string;
+  body: string;
+  rationale: string;
+  node_ids_json: string;
+  insight_id: string | null;
+  status: string;
+  decision_reason: string | null;
+  decided_at: string | null;
+  promoted_node_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 interface SnapshotRow {
   id: string;
   created_at: string;
@@ -130,6 +149,7 @@ interface DumpState {
   proposals: Proposal[];
   tasks: Task[];
   insights: Insight[];
+  suggestions: Suggestion[];
 }
 
 export interface SnapshotDetail {
@@ -142,6 +162,7 @@ export interface SnapshotDetail {
     proposals: Proposal[];
     tasks: Task[];
     insights: Insight[];
+    suggestions: Suggestion[];
   };
 }
 
@@ -439,6 +460,35 @@ export class MindStore {
     };
   }
 
+  private mapSuggestion(row: SuggestionRow): Suggestion {
+    const kind: SuggestionKind =
+      row.kind === "question" ||
+      row.kind === "idea" ||
+      row.kind === "connection" ||
+      row.kind === "experiment"
+        ? row.kind
+        : "question";
+    const status: SuggestionStatus =
+      row.status === "pending" || row.status === "accepted" || row.status === "rejected"
+        ? row.status
+        : "pending";
+    return {
+      id: row.id,
+      kind,
+      title: row.title,
+      body: row.body,
+      rationale: row.rationale ?? "",
+      node_ids: parseJson<string[]>(row.node_ids_json, []),
+      insight_id: row.insight_id ?? null,
+      status,
+      decision_reason: row.decision_reason ?? null,
+      decided_at: row.decided_at ?? null,
+      promoted_node_id: row.promoted_node_id ?? null,
+      created_at: row.created_at,
+      updated_at: row.updated_at,
+    };
+  }
+
   private mapSnapshot(row: SnapshotRow): SnapshotSummary {
     return {
       id: row.id,
@@ -515,6 +565,22 @@ export class MindStore {
       )
       .all() as InsightRow[];
     return rows.map((row) => this.mapInsight(row));
+  }
+
+  private listSuggestionsAll(): Suggestion[] {
+    const rows = this.db
+      .query(
+        `SELECT * FROM suggestions
+         ORDER BY CASE status
+           WHEN 'pending' THEN 0
+           WHEN 'accepted' THEN 1
+           WHEN 'rejected' THEN 2
+           ELSE 3
+         END,
+         COALESCE(decided_at, updated_at) DESC, id DESC`,
+      )
+      .all() as SuggestionRow[];
+    return rows.map((row) => this.mapSuggestion(row));
   }
 
   private getNodeRow(id: string): MindNode | null {
@@ -600,6 +666,7 @@ export class MindStore {
       snapshots: this.listSnapshots(50),
       tasks: this.listTasks(),
       insights: this.listInsightsFiltered({ includeDismissed: includeArchived }),
+      suggestions: this.listSuggestionsFiltered(),
     };
   }
 
@@ -648,6 +715,7 @@ export class MindStore {
       proposals: this.listProposals(),
       tasks: this.listTasks(),
       insights: this.listInsightsAll(),
+      suggestions: this.listSuggestionsAll(),
     };
   }
 
@@ -1096,6 +1164,210 @@ export class MindStore {
     return this.updateInsight(id, { status: "dismissed" });
   }
 
+  // ---- suggestions ----
+
+  getSuggestion(id: string): Suggestion | null {
+    const row = this.db.query("SELECT * FROM suggestions WHERE id = ?").get(id) as SuggestionRow | null;
+    return row ? this.mapSuggestion(row) : null;
+  }
+
+  listSuggestionsFiltered(opts?: {
+    status?: SuggestionStatus;
+    insightId?: string;
+    nodeId?: string;
+  }): Suggestion[] {
+    return this.listSuggestionsAll().filter((suggestion) => {
+      if (opts?.status !== undefined && suggestion.status !== opts.status) return false;
+      if (opts?.insightId !== undefined && suggestion.insight_id !== opts.insightId) return false;
+      if (opts?.nodeId !== undefined && !suggestion.node_ids.includes(opts.nodeId)) return false;
+      return true;
+    });
+  }
+
+  listSuggestionFeedback(limit = 30): Array<{
+    kind: SuggestionKind;
+    title: string;
+    body: string;
+    status: "accepted" | "rejected";
+    decision_reason: string;
+    node_ids: string[];
+    insight_id: string | null;
+    decided_at: string | null;
+  }> {
+    const rows = this.db
+      .query(
+        `SELECT * FROM suggestions
+         WHERE status IN ('accepted', 'rejected')
+           AND decision_reason IS NOT NULL
+           AND TRIM(decision_reason) <> ''
+         ORDER BY COALESCE(decided_at, updated_at) DESC, id DESC
+         LIMIT ?`,
+      )
+      .all(limit) as SuggestionRow[];
+    return rows.map((row) => {
+      const suggestion = this.mapSuggestion(row);
+      return {
+        kind: suggestion.kind,
+        title: suggestion.title,
+        body: suggestion.body,
+        status: suggestion.status === "rejected" ? "rejected" : "accepted",
+        decision_reason: suggestion.decision_reason ?? "",
+        node_ids: suggestion.node_ids,
+        insight_id: suggestion.insight_id,
+        decided_at: suggestion.decided_at,
+      };
+    });
+  }
+
+  createSuggestion(input: {
+    kind?: SuggestionKind;
+    title: string;
+    body: string;
+    rationale?: string;
+    node_ids?: string[];
+    insight_id?: string | null;
+    status?: SuggestionStatus;
+    decision_reason?: string | null;
+    decided_at?: string | null;
+    promoted_node_id?: string | null;
+  }): Suggestion {
+    const title = input.title.trim();
+    if (title.length === 0) throw new Error("Suggestion title must not be empty");
+    const body = input.body.trim();
+    if (body.length === 0) throw new Error("Suggestion body must not be empty");
+
+    const kind = input.kind ?? "question";
+    if (kind !== "question" && kind !== "idea" && kind !== "connection" && kind !== "experiment") {
+      throw new Error(`Unknown suggestion kind: ${String(kind)}`);
+    }
+    const status = input.status ?? "pending";
+    if (status !== "pending" && status !== "accepted" && status !== "rejected") {
+      throw new Error(`Unknown suggestion status: ${String(status)}`);
+    }
+
+    let decisionReason: string | null =
+      input.decision_reason === undefined || input.decision_reason === null
+        ? null
+        : input.decision_reason.trim();
+    if (decisionReason !== null && decisionReason.length === 0) decisionReason = null;
+    if (status !== "pending" && decisionReason === null) {
+      throw new Error("Decision reason is required when accepting or rejecting a suggestion");
+    }
+
+    const insightId = input.insight_id ?? null;
+    if (insightId !== null && this.getInsight(insightId) === null) {
+      throw new Error(`Insight not found: ${insightId}`);
+    }
+    const promotedNodeId = input.promoted_node_id ?? null;
+    if (promotedNodeId !== null && this.getNodeRow(promotedNodeId) === null) {
+      throw new Error(`Node not found: ${promotedNodeId}`);
+    }
+
+    const now = this.now();
+    const decidedAt =
+      input.decided_at !== undefined ? input.decided_at : status === "pending" ? null : now;
+    const suggestion: Suggestion = {
+      id: this.newId("sug"),
+      kind,
+      title,
+      body,
+      rationale: (input.rationale ?? "").trim(),
+      node_ids: this.normalizeLinkedNodeIds(input.node_ids),
+      insight_id: insightId,
+      status,
+      decision_reason: decisionReason,
+      decided_at: decidedAt,
+      promoted_node_id: promotedNodeId,
+      created_at: now,
+      updated_at: now,
+    };
+    this.db.run(
+      `INSERT INTO suggestions (
+        id, kind, title, body, rationale, node_ids_json, insight_id, status,
+        decision_reason, decided_at, promoted_node_id, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        suggestion.id,
+        suggestion.kind,
+        suggestion.title,
+        suggestion.body,
+        suggestion.rationale,
+        JSON.stringify(suggestion.node_ids),
+        suggestion.insight_id,
+        suggestion.status,
+        suggestion.decision_reason,
+        suggestion.decided_at,
+        suggestion.promoted_node_id,
+        suggestion.created_at,
+        suggestion.updated_at,
+      ],
+    );
+    return suggestion;
+  }
+
+  respondToSuggestion(
+    id: string,
+    input: { status: "accepted" | "rejected"; decision_reason: string },
+  ): Suggestion | null {
+    const existing = this.getSuggestion(id);
+    if (existing === null) return null;
+
+    const decisionReason = input.decision_reason.trim();
+    if (decisionReason.length === 0) {
+      throw new Error("A short reason is required when accepting or rejecting a suggestion");
+    }
+    if (input.status !== "accepted" && input.status !== "rejected") {
+      throw new Error(`Unknown suggestion status: ${String(input.status)}`);
+    }
+
+    const now = this.now();
+    this.db.run(
+      "UPDATE suggestions SET status = ?, decision_reason = ?, decided_at = ?, updated_at = ? WHERE id = ?",
+      [input.status, decisionReason, now, now, id],
+    );
+    return this.getSuggestion(id);
+  }
+
+  updateSuggestion(
+    id: string,
+    patch: { decision_reason?: string; promoted_node_id?: string | null },
+  ): Suggestion | null {
+    const existing = this.getSuggestion(id);
+    if (existing === null) return null;
+
+    const assignments: string[] = [];
+    const params: Array<string | null> = [];
+    if (patch.decision_reason !== undefined) {
+      const trimmed = patch.decision_reason.trim();
+      if (
+        (existing.status === "accepted" || existing.status === "rejected") &&
+        trimmed.length === 0
+      ) {
+        throw new Error("Decision reason is required when accepting or rejecting a suggestion");
+      }
+      assignments.push("decision_reason = ?");
+      params.push(trimmed.length === 0 ? null : trimmed);
+    }
+    if (patch.promoted_node_id !== undefined) {
+      if (patch.promoted_node_id !== null && this.getNodeRow(patch.promoted_node_id) === null) {
+        throw new Error(`Node not found: ${patch.promoted_node_id}`);
+      }
+      assignments.push("promoted_node_id = ?");
+      params.push(patch.promoted_node_id);
+    }
+
+    assignments.push("updated_at = ?");
+    params.push(this.now());
+    params.push(id);
+    this.db.run(`UPDATE suggestions SET ${assignments.join(", ")} WHERE id = ?`, params);
+    return this.getSuggestion(id);
+  }
+
+  deleteSuggestion(id: string): boolean {
+    const result = this.db.run("DELETE FROM suggestions WHERE id = ?", [id]);
+    return result.changes > 0;
+  }
+
   // ---- clusters ----
 
   createCluster(input: {
@@ -1458,6 +1730,23 @@ export class MindStore {
           [JSON.stringify(repointedNodeIds), repointedPromoted, now, insight.id],
         );
       }
+      for (const suggestion of this.listSuggestionsAll()) {
+        const touchesNodeIds = suggestion.node_ids.some((nodeId) => absorbedIds.includes(nodeId));
+        const touchesPromoted =
+          suggestion.promoted_node_id !== null && absorbedIds.includes(suggestion.promoted_node_id);
+        if (!touchesNodeIds && !touchesPromoted) continue;
+        const repointedNodeIds = [
+          ...new Set(suggestion.node_ids.map((nodeId) => (absorbedIds.includes(nodeId) ? survivor.id : nodeId))),
+        ];
+        const repointedPromoted =
+          suggestion.promoted_node_id !== null && absorbedIds.includes(suggestion.promoted_node_id)
+            ? survivor.id
+            : suggestion.promoted_node_id;
+        this.db.run(
+          "UPDATE suggestions SET node_ids_json = ?, promoted_node_id = ?, updated_at = ? WHERE id = ?",
+          [JSON.stringify(repointedNodeIds), repointedPromoted, now, suggestion.id],
+        );
+      }
       for (const node of absorbed) {
         this.db.run("UPDATE nodes SET status = 'archived', updated_at = ? WHERE id = ?", [now, node.id]);
       }
@@ -1617,6 +1906,7 @@ export class MindStore {
       proposals: state.proposals,
       tasks: state.tasks,
       insights: state.insights,
+      suggestions: state.suggestions,
     });
     const snapshot: SnapshotSummary = {
       id: this.newId("snap"),
@@ -1722,6 +2012,32 @@ export class MindStore {
       created_at: insight.created_at ?? "",
       updated_at: insight.updated_at ?? "",
     }));
+    const suggestions: Suggestion[] = (rawState.suggestions ?? []).map((suggestion) => ({
+      id: suggestion.id,
+      kind:
+        suggestion.kind === "question" ||
+        suggestion.kind === "idea" ||
+        suggestion.kind === "connection" ||
+        suggestion.kind === "experiment"
+          ? suggestion.kind
+          : "question",
+      title: suggestion.title ?? "",
+      body: suggestion.body ?? "",
+      rationale: suggestion.rationale ?? "",
+      node_ids: Array.isArray(suggestion.node_ids) ? suggestion.node_ids : [],
+      insight_id: suggestion.insight_id ?? null,
+      status:
+        suggestion.status === "pending" ||
+        suggestion.status === "accepted" ||
+        suggestion.status === "rejected"
+          ? suggestion.status
+          : "pending",
+      decision_reason: suggestion.decision_reason ?? null,
+      decided_at: suggestion.decided_at ?? null,
+      promoted_node_id: suggestion.promoted_node_id ?? null,
+      created_at: suggestion.created_at ?? "",
+      updated_at: suggestion.updated_at ?? "",
+    }));
 
     return {
       snapshot: this.mapSnapshot(row),
@@ -1733,11 +2049,13 @@ export class MindStore {
         proposals: rawState.proposals ?? [],
         tasks,
         insights,
+        suggestions,
       },
     };
   }
 
   private applyStateDump(state: Partial<DumpState>): void {
+    this.db.run("DELETE FROM suggestions");
     this.db.run("DELETE FROM insights");
     this.db.run("DELETE FROM edges");
     this.db.run("DELETE FROM nodes");
@@ -1796,6 +2114,7 @@ export class MindStore {
       );
     }
     const restoredNodeIds = new Set((state.nodes ?? []).map((node) => node.id));
+    const restoredInsightIds = new Set((state.insights ?? []).map((insight) => insight.id));
     for (const insight of state.insights ?? []) {
       const promotedNodeId =
         insight.promoted_node_id !== null &&
@@ -1824,6 +2143,54 @@ export class MindStore {
           promotedNodeId,
           insight.created_at,
           insight.updated_at,
+        ],
+      );
+    }
+    for (const suggestion of state.suggestions ?? []) {
+      const insightId =
+        suggestion.insight_id !== null &&
+        suggestion.insight_id !== undefined &&
+        restoredInsightIds.has(suggestion.insight_id)
+          ? suggestion.insight_id
+          : null;
+      const promotedNodeId =
+        suggestion.promoted_node_id !== null &&
+        suggestion.promoted_node_id !== undefined &&
+        restoredNodeIds.has(suggestion.promoted_node_id)
+          ? suggestion.promoted_node_id
+          : null;
+      const kind =
+        suggestion.kind === "question" ||
+        suggestion.kind === "idea" ||
+        suggestion.kind === "connection" ||
+        suggestion.kind === "experiment"
+          ? suggestion.kind
+          : "question";
+      const status =
+        suggestion.status === "pending" ||
+        suggestion.status === "accepted" ||
+        suggestion.status === "rejected"
+          ? suggestion.status
+          : "pending";
+      this.db.run(
+        `INSERT INTO suggestions (
+          id, kind, title, body, rationale, node_ids_json, insight_id, status,
+          decision_reason, decided_at, promoted_node_id, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          suggestion.id,
+          kind,
+          suggestion.title ?? "",
+          suggestion.body ?? "",
+          suggestion.rationale ?? "",
+          JSON.stringify(Array.isArray(suggestion.node_ids) ? suggestion.node_ids : []),
+          insightId,
+          status,
+          suggestion.decision_reason ?? null,
+          suggestion.decided_at ?? null,
+          promotedNodeId,
+          suggestion.created_at ?? "",
+          suggestion.updated_at ?? "",
         ],
       );
     }

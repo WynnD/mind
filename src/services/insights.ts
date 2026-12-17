@@ -176,10 +176,12 @@ export function InsightService(store: MindStore, llm: LlmClient): InsightService
 
     const existingInsights = store.listInsightsFiltered({ includeDismissed: true });
     const structuralHints = buildStructuralHints(board);
+    const userFeedback = store.listSuggestionFeedback(30);
     const userPrompt = JSON.stringify({
       board,
       existing_insights: existingInsights,
       structural_hints: structuralHints,
+      user_feedback: userFeedback,
     });
 
     const raw = await llm.chatJson(INSIGHTS_DISCOVER_SYSTEM_PROMPT, userPrompt, {
@@ -278,6 +280,7 @@ export function InsightService(store: MindStore, llm: LlmClient): InsightService
       selected_nodes: selectedNodes,
       connecting_edges: connectingEdges,
       cluster_context: clusterContext,
+      user_feedback: store.listSuggestionFeedback(30),
     });
 
     const raw = await llm.chatJson(INSIGHTS_DRAFT_SYSTEM_PROMPT, userPrompt, {

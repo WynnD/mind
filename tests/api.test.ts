@@ -147,6 +147,24 @@ const InsightSchema = z
   })
   .passthrough();
 
+const SuggestionSchema = z
+  .object({
+    id: z.string(),
+    kind: z.enum(["question", "idea", "connection", "experiment"]),
+    title: z.string(),
+    body: z.string(),
+    rationale: z.string(),
+    node_ids: z.array(z.string()),
+    insight_id: z.string().nullable(),
+    status: z.enum(["pending", "accepted", "rejected"]),
+    decision_reason: z.string().nullable(),
+    decided_at: z.string().nullable(),
+    promoted_node_id: z.string().nullable(),
+    created_at: z.string(),
+    updated_at: z.string(),
+  })
+  .passthrough();
+
 const GraphSchema = z
   .object({
     nodes: z.array(NodeSchema),
@@ -157,6 +175,7 @@ const GraphSchema = z
     snapshots: z.array(SnapshotSchema),
     tasks: z.array(TaskSchema),
     insights: z.array(InsightSchema),
+    suggestions: z.array(SuggestionSchema),
     researching_ids: z.array(z.string()).optional(),
     research_enabled: z.boolean().optional(),
   })
@@ -248,6 +267,7 @@ const SnapshotDetailSchema = z
         proposals: z.array(ProposalSchema),
         tasks: z.array(TaskSchema),
         insights: z.array(InsightSchema),
+        suggestions: z.array(SuggestionSchema),
       })
       .passthrough(),
   })
@@ -289,6 +309,7 @@ const ExportEnvelope = z
     proposals: z.array(ProposalSchema),
     tasks: z.array(z.record(z.unknown())),
     insights: z.array(InsightSchema),
+    suggestions: z.array(SuggestionSchema),
   })
   .passthrough();
 
@@ -481,6 +502,7 @@ describe("HTTP API basics and auth", () => {
     expect(graphBody.proposals).toEqual([]);
     expect(graphBody.captures).toEqual([]);
     expect(graphBody.snapshots).toEqual([]);
+    expect(graphBody.suggestions).toEqual([]);
   });
 
   test("capture requires the bearer token when configured and ignores spoofed proxy headers", async () => {
@@ -589,6 +611,16 @@ describe("Password authentication", () => {
         { method: "POST", path: "/api/insights/ins_x/promote", body: {} },
         { method: "PATCH", path: "/api/insights/ins_x", body: { title: "x" } },
         { method: "DELETE", path: "/api/insights/ins_x" },
+        { method: "GET", path: "/api/suggestions" },
+        { method: "POST", path: "/api/suggestions/generate" },
+        {
+          method: "POST",
+          path: "/api/suggestions/sug_x/respond",
+          body: { status: "accepted", decision_reason: "useful" },
+        },
+        { method: "POST", path: "/api/suggestions/sug_x/promote", body: {} },
+        { method: "PATCH", path: "/api/suggestions/sug_x", body: { decision_reason: "updated" } },
+        { method: "DELETE", path: "/api/suggestions/sug_x" },
       ];
 
       for (const route of routes) {
@@ -1314,6 +1346,7 @@ describe("HTTP API proposals, tweak, snapshots, export", () => {
     expect(body.nodes[0]?.title).toBe("export me");
     expect(body.tasks).toEqual([]);
     expect(body.insights).toEqual([]);
+    expect(body.suggestions).toEqual([]);
   });
 
   test("POST /api/sources creates a source card, links it via LLM, attaches it, and reuses duplicates", async () => {
@@ -1988,6 +2021,7 @@ describe("HTTP API local media uploads and snapshot detail", () => {
       expect(detail.state.tasks.map((item) => item.title)).toEqual(["Snapshot task"]);
       expect(detail.state.tasks[0]?.linked_node_ids).toEqual([node.id]);
       expect(detail.state.insights).toEqual([]);
+      expect(detail.state.suggestions).toEqual([]);
       expect(detail.state.nodes[0]?.cluster_id).toBe(cluster.id);
       expect(detail.state.nodes[0]?.themes).toEqual(["History"]);
 

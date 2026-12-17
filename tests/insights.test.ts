@@ -333,6 +333,7 @@ describe("InsightService", () => {
       board: { nodes: Array<{ id: string }> };
       existing_insights: Array<{ id: string; status: string; node_ids: string[] }>;
       structural_hints: StructuralHints;
+      user_feedback: unknown[];
     };
     expect(prompt.board.nodes.map((node) => node.id).sort()).toEqual(
       [seed.a.id, seed.b.id, seed.c.id, seed.d.id, seed.e.id, seed.f.id].sort(),
@@ -353,6 +354,7 @@ describe("InsightService", () => {
       "Career",
       "Health",
     ]);
+    expect(prompt.user_feedback).toEqual([]);
   });
 
   test("discoverInsights drops invalid candidates and writes no snapshot when nothing new survives", async () => {
@@ -438,12 +440,14 @@ describe("InsightService", () => {
       selected_nodes: Array<{ id: string }>;
       connecting_edges: Array<{ id: string }>;
       cluster_context: Array<{ id: string; title: string }>;
+      user_feedback: unknown[];
     };
     expect(prompt.selected_nodes.map((node) => node.id)).toEqual([seed.c.id, seed.a.id, seed.b.id]);
     expect(prompt.connecting_edges.map((edge) => edge.id).sort()).toEqual(
       [seed.withinCareer.id, seed.bridge.id].sort(),
     );
     expect(prompt.cluster_context.map((cluster) => cluster.title).sort()).toEqual(["Career", "Health"]);
+    expect(prompt.user_feedback).toEqual([]);
   });
 
   test("draftInsight rejects fewer than two active selected nodes and wraps invalid LLM output", async () => {
